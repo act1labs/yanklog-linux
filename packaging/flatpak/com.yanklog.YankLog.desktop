@@ -1,17 +1,22 @@
 [Desktop Entry]
 Type=Application
 Name=yanklog
+Name[vi]=yanklog
 GenericName=Clipboard Manager
+GenericName[vi]=Trình quản lý bảng nhớ tạm
 Comment=Keep searchable clipboard history on this device
+Comment[vi]=Lưu lịch sử bảng nhớ tạm trên thiết bị này để dễ tìm kiếm
 Exec=yanklog
 Icon=com.yanklog.YankLog
 Terminal=false
 Categories=Utility;
 Keywords=clipboard;history;copy;paste;
+Keywords[vi]=bảng nhớ tạm;lịch sử;sao chép;dán;
 StartupNotify=true
 Actions=QuickPick;
 
 [Desktop Action QuickPick]
 Name=Quick Pick
+Name[vi]=Chọn nhanh
 Exec=yanklog --pick
 Icon=com.yanklog.YankLog

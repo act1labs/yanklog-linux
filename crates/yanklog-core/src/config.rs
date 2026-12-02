@@ -4,11 +4,16 @@ use std::fs;
 
 use crate::profile::Profile;
 
+pub const MAX_QUICK_PICK_ITEMS: usize = 1_000;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Keybindings {
     #[serde(default = "default_quick_pick")]
     pub quick_pick: String,
-    #[serde(default = "default_quick_pick_items")]
+    #[serde(
+        default = "default_quick_pick_items",
+        deserialize_with = "deserialize_quick_pick_items"
+    )]
     pub quick_pick_items: usize,
     #[serde(default = "default_quick_pick_opacity")]
     pub quick_pick_opacity: f64,
@@ -87,6 +92,8 @@ impl From<&str> for ThemePreference {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
+    #[serde(default = "default_save_images")]
+    pub save_images: bool,
     #[serde(default = "default_max_history_size")]
     pub max_history_size: usize,
     #[serde(default = "default_poll_interval_ms")]
@@ -109,11 +116,14 @@ pub struct Config {
     pub privacy: Privacy,
     #[serde(default)]
     pub theme: ThemePreference,
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
+            save_images: default_save_images(),
             max_history_size: default_max_history_size(),
             poll_interval_ms: default_poll_interval_ms(),
             max_preview_length: default_max_preview_length(),
@@ -125,6 +135,7 @@ impl Default for Config {
             retention: Retention::default(),
             privacy: Privacy::default(),
             theme: ThemePreference::default(),
+            language: default_language(),
         }
     }
 }
@@ -214,6 +225,7 @@ impl Config {
 
 #[derive(Serialize)]
 struct LinuxAppConfig<'a> {
+    save_images: bool,
     max_history_size: usize,
     max_preview_length: usize,
     launch_at_startup: bool,
@@ -222,6 +234,7 @@ struct LinuxAppConfig<'a> {
     retention: &'a Retention,
     privacy: &'a Privacy,
     theme: ThemePreference,
+    language: &'a str,
 }
 
 #[derive(Serialize)]
@@ -232,6 +245,7 @@ struct LinuxAppKeybindings {
 
 fn linux_app_toml(config: &Config) -> Result<String, toml::ser::Error> {
     toml::to_string_pretty(&LinuxAppConfig {
+        save_images: config.save_images,
         max_history_size: config.max_history_size,
         max_preview_length: config.max_preview_length,
         launch_at_startup: config.launch_at_startup,
@@ -243,7 +257,12 @@ fn linux_app_toml(config: &Config) -> Result<String, toml::ser::Error> {
         retention: &config.retention,
         privacy: &config.privacy,
         theme: config.theme,
+        language: &config.language,
     })
+}
+
+fn default_language() -> String {
+    "system".to_string()
 }
 
 fn default_quick_pick() -> String {
@@ -252,6 +271,13 @@ fn default_quick_pick() -> String {
 
 fn default_quick_pick_items() -> usize {
     10
+}
+
+fn deserialize_quick_pick_items<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<usize, D::Error> {
+    let items = i64::deserialize(deserializer)?;
+    Ok(items.clamp(1, MAX_QUICK_PICK_ITEMS as i64) as usize)
 }
 
 fn default_quick_pick_opacity() -> f64 {
@@ -264,6 +290,10 @@ fn default_ignore_secret_like() -> bool {
 
 fn default_min_text_length() -> usize {
     1
+}
+
+fn default_save_images() -> bool {
+    true
 }
 
 fn default_max_history_size() -> usize {
@@ -356,6 +386,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quick_pick_items_are_clamped_when_deserialized() {
+        for (configured, expected) in [
+            (-1, 1),
+            (0, 1),
+            (1, 1),
+            (51, 51),
+            (1_000, 1_000),
+            (1_001, 1_000),
+            (i64::MAX, 1_000),
+        ] {
+            let config: Config =
+                toml::from_str(&format!("[keybindings]\nquick_pick_items = {configured}")).unwrap();
+            assert_eq!(config.keybindings.quick_pick_items, expected);
+        }
+        let config: Config = toml::from_str("[keybindings]").unwrap();
+        assert_eq!(
+            config.keybindings.quick_pick_items,
+            default_quick_pick_items()
+        );
+    }
+
+    #[test]
     fn truncate_removes_newlines() {
         let config = Config::default();
         let result = config.truncate_for_preview("line1\nline2\rline3");
@@ -389,6 +441,8 @@ mod tests {
         config.poll_interval_ms = 250;
         config.window_width = 900;
         config.window_height = 700;
+        config.save_images = false;
+        config.language = "vi".to_string();
 
         let toml = linux_app_toml(&config).unwrap();
 
@@ -400,9 +454,13 @@ mod tests {
         assert!(toml.contains("quick_pick_opacity"));
 
         let loaded: Config = toml::from_str(&toml).unwrap();
+        assert_eq!(loaded.language, "vi");
+        assert_eq!(toml::from_str::<Config>("").unwrap().language, "system");
         assert_eq!(loaded.keybindings.quick_pick, "Ctrl+Shift+V");
         assert_eq!(loaded.poll_interval_ms, 500);
         assert_eq!(loaded.window_width, 500);
         assert_eq!(loaded.window_height, 600);
+        assert!(!loaded.save_images);
+        assert!(toml::from_str::<Config>("").unwrap().save_images);
     }
 }

@@ -22,7 +22,7 @@ yanklog-core = { path = "../../crates/yanklog-core" }
 adw = { package = "libadwaita", version = "0.9" }
 ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "background"] }
 async-io = "2.6"
-gtk = { package = "gtk4", version = "0.11" }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_6"] }
 ctrlc = "3.5"
 keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "vendored"] }
 oo7 = { version = "0.6.0", default-features = false, features = ["async-std", "native_crypto"], optional = true }
