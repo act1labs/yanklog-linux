@@ -345,18 +345,23 @@ if [ "$SKIP_DESKTOP" -eq 0 ]; then
 [Desktop Entry]
 Type=Application
 Name=yanklog
+Name[vi]=yanklog
 GenericName=Clipboard Manager
+GenericName[vi]=Trình quản lý bảng nhớ tạm
 Comment=Clipboard manager for Linux
+Comment[vi]=Trình quản lý bảng nhớ tạm cho Linux
 Exec=${DESKTOP_EXEC}
 Icon=com.yanklog.app
 Terminal=false
 Categories=Utility;
 Keywords=clipboard;history;copy;paste;yanklog;
+Keywords[vi]=bảng nhớ tạm;lịch sử;sao chép;dán;yanklog;
 StartupNotify=true
 Actions=QuickPick;
 
 [Desktop Action QuickPick]
 Name=Quick Pick
+Name[vi]=Chọn nhanh
 Exec=${DESKTOP_EXEC} --pick
 Icon=com.yanklog.app
 EOF
@@ -365,11 +370,15 @@ EOF
 [Desktop Entry]
 Type=Application
 Name=yanklog Quick Pick
+Name[vi]=yanklog – Chọn nhanh
 Comment=Open the yanklog quick picker
+Comment[vi]=Mở cửa sổ Chọn nhanh của yanklog
 Exec=${DESKTOP_EXEC} --pick
 Icon=com.yanklog.app
 Terminal=false
 Categories=Utility;
+Keywords=clipboard;history;copy;paste;yanklog;
+Keywords[vi]=bảng nhớ tạm;lịch sử;sao chép;dán;yanklog;chọn nhanh;
 StartupNotify=false
 NoDisplay=true
 EOF

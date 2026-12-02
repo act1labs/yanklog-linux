@@ -5,13 +5,14 @@
 //! app learns of a copy in two ways. If yanklog owns the selection, another app
 //! copying cancels it, which is reported even without focus. Otherwise the offer
 //! yanklog last saw stops being readable once its source is replaced. Either way a
-//! nearly transparent window takes focus for a moment, reads the new text and closes.
+//! nearly transparent window takes focus for a moment, reads the new selection and closes.
 
-use gtk::glib;
 use gtk::prelude::*;
+use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
+use yanklog_core::{ClipboardContent, MAX_IMAGE_BYTES};
 
 const PASSWORD_MANAGER_HINT: &str = "x-kde-passwordManagerHint";
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
@@ -23,10 +24,9 @@ const PROBE_FAILURES_BEFORE_CAPTURE: u32 = 2;
 pub struct Hooks {
     /// Whether capture is paused.
     pub is_paused: Box<dyn Fn() -> bool>,
-    /// Called with text another app copied. Returns true when it was new.
-    pub observe: Box<dyn Fn(&str) -> bool>,
-    /// Saves new text to history.
-    pub record: Box<dyn Fn(String)>,
+    pub save_images: Box<dyn Fn() -> bool>,
+    /// Handles content, whether to record it, and whether GTK signaled a new offer.
+    pub accept: Box<dyn Fn(ClipboardContent, bool, bool)>,
 }
 
 struct Monitor {
@@ -42,6 +42,7 @@ struct Monitor {
     probe_failures: Cell<u32>,
     /// A capture already failed to read the current offer, so failed reads do not retrigger it.
     captured_offer: Cell<bool>,
+    offer_changed: Cell<bool>,
     was_paused: Cell<bool>,
 }
 
@@ -65,10 +66,14 @@ pub fn start(app: &adw::Application, poll_interval: Duration, hooks: Hooks) {
         probing: Cell::new(false),
         probe_failures: Cell::new(0),
         captured_offer: Cell::new(false),
+        offer_changed: Cell::new(false),
         was_paused: Cell::new(false),
     });
     monitor.owned.set(monitor.clipboard.is_local());
     *monitor.last_formats.borrow_mut() = formats_text(&monitor.clipboard);
+    monitor
+        .offer_changed
+        .set(has_image(monitor.clipboard.formats()));
 
     monitor.clipboard.connect_changed({
         let monitor = Rc::downgrade(&monitor);
@@ -95,6 +100,40 @@ pub fn set_text(text: &str) -> bool {
     }
 }
 
+pub fn set_png(png: &[u8]) -> bool {
+    let Some(display) = gdk::Display::default() else {
+        return false;
+    };
+    let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from(png)) else {
+        return false;
+    };
+    display.clipboard().set_texture(&texture);
+    true
+}
+
+/// A standalone Quick Pick has to keep serving the selection after its window closes.
+pub fn keep_selection_alive(app: &gtk::Application) {
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+    let clipboard = display.clipboard();
+    let hold = app.hold();
+    glib::timeout_add_seconds_local(1, move || {
+        let _hold = &hold;
+        if clipboard.is_local() {
+            glib::ControlFlow::Continue
+        } else {
+            glib::ControlFlow::Break
+        }
+    });
+}
+
+fn has_image(formats: gdk::ContentFormats) -> bool {
+    formats
+        .union_deserialize_types()
+        .contains_type(gdk::Texture::static_type())
+}
+
 fn formats_text(clipboard: &gtk::gdk::Clipboard) -> String {
     clipboard.formats().to_str().to_string()
 }
@@ -106,9 +145,13 @@ impl Monitor {
         }
         if self.clipboard.is_local() {
             self.owned.set(true);
-        } else if self.owned.replace(false) {
-            // Another app took the selection from yanklog.
-            self.capture(true);
+            self.offer_changed.set(false);
+        } else {
+            self.offer_changed.set(true);
+            if self.owned.replace(false) && !(self.hooks.is_paused)() && !self.was_paused.get() {
+                // Another app took the selection from yanklog.
+                self.capture(true);
+            }
         }
     }
 
@@ -136,7 +179,7 @@ impl Monitor {
         }
 
         let formats = formats_text(&self.clipboard);
-        if formats != *self.last_formats.borrow() {
+        if self.offer_changed.get() || formats != *self.last_formats.borrow() {
             self.capture(true);
             return;
         }
@@ -154,15 +197,15 @@ impl Monitor {
         self.probing.set(true);
         let monitor = Rc::clone(self);
         glib::spawn_future_local(async move {
-            let readable = monitor.read_offer().await;
+            let readable = monitor.read_offer(false).await;
             monitor.probing.set(false);
             match readable {
-                Some(text) => {
+                Some(content) => {
                     monitor.probe_failures.set(0);
                     monitor.captured_offer.set(false);
                     // Text that was already there when yanklog started, for example.
-                    if let Some(text) = text {
-                        monitor.accept(text, true);
+                    if let Some(content) = content {
+                        monitor.accept(content, true, false);
                     }
                 }
                 None => {
@@ -176,31 +219,55 @@ impl Monitor {
         });
     }
 
-    /// `Some(text)` when the offer can still be read (text only when it has text).
-    async fn read_offer(&self) -> Option<Option<String>> {
+    /// Returns whether the offer was readable and any content worth observing.
+    async fn read_offer(&self, capture: bool) -> Option<Option<ClipboardContent>> {
         let formats = self.clipboard.formats();
-        if formats.contain_mime_type("text/plain;charset=utf-8")
-            || formats.contain_mime_type("text/plain")
-            || formats.contain_mime_type("UTF8_STRING")
-        {
-            let read = glib::future_with_timeout(READ_TIMEOUT, self.clipboard.read_text_future());
-            return match read.await {
-                Ok(Ok(text)) => Some(text.map(|text| text.to_string())),
-                _ => None,
-            };
+        let secret = formats.contain_mime_type(PASSWORD_MANAGER_HINT);
+        if !secret {
+            if formats.contain_mime_type("text/plain;charset=utf-8")
+                || formats.contain_mime_type("text/plain")
+                || formats.contain_mime_type("UTF8_STRING")
+                || formats
+                    .clone()
+                    .union_deserialize_types()
+                    .contains_type(String::static_type())
+            {
+                let read =
+                    glib::future_with_timeout(READ_TIMEOUT, self.clipboard.read_text_future());
+                match read.await {
+                    Ok(Ok(Some(text))) if !text.is_empty() => {
+                        return Some(Some(ClipboardContent::Text(text.to_string())));
+                    }
+                    Ok(Ok(_)) => {}
+                    _ => return None,
+                }
+            }
+            if capture && (self.hooks.save_images)() && has_image(formats.clone()) {
+                let read =
+                    glib::future_with_timeout(READ_TIMEOUT, self.clipboard.read_texture_future());
+                if let Ok(Ok(Some(texture))) = read.await {
+                    let png = texture.save_to_png_bytes();
+                    return Some(
+                        (png.len() <= MAX_IMAGE_BYTES)
+                            .then(|| ClipboardContent::Image(png.to_vec())),
+                    );
+                }
+            }
         }
         let mime_types = formats.mime_types();
         let first = mime_types.first()?;
-        let read = glib::future_with_timeout(
-            READ_TIMEOUT,
-            self.clipboard
-                .read_future(&[first.as_str()], glib::Priority::DEFAULT),
-        );
+        let read = glib::future_with_timeout(READ_TIMEOUT, async {
+            let (stream, _) = self
+                .clipboard
+                .read_future(&[first.as_str()], glib::Priority::DEFAULT)
+                .await?;
+            // Opening the pipe alone can succeed for an offer whose owner has gone away.
+            let result = stream.read_bytes_future(1, glib::Priority::DEFAULT).await;
+            let _ = stream.close(gtk::gio::Cancellable::NONE);
+            result
+        });
         match read.await {
-            Ok(Ok((stream, _))) => {
-                let _ = stream.close(gtk::gio::Cancellable::NONE);
-                Some(None)
-            }
+            Ok(Ok(bytes)) if !bytes.is_empty() => Some(None),
             _ => None,
         }
     }
@@ -211,13 +278,15 @@ impl Monitor {
             return;
         }
 
+        let new_offer = self.offer_changed.replace(false);
+
         // A yanklog window that already has focus receives the selection directly.
         if self
             .app
             .active_window()
             .is_some_and(|window| window.is_active())
         {
-            self.read_and_finish(None, record);
+            self.read_and_finish(None, record, new_offer);
             return;
         }
 
@@ -237,7 +306,7 @@ impl Monitor {
             let started = Rc::clone(&started);
             move |window| {
                 if window.is_active() && !started.replace(true) {
-                    monitor.read_and_finish(Some(window.clone()), record);
+                    monitor.read_and_finish(Some(window.clone()), record, new_offer);
                 }
             }
         });
@@ -269,35 +338,37 @@ impl Monitor {
         window.present();
     }
 
-    fn read_and_finish(self: &Rc<Self>, window: Option<gtk::Window>, record: bool) {
+    fn read_and_finish(
+        self: &Rc<Self>,
+        window: Option<gtk::Window>,
+        record: bool,
+        new_offer: bool,
+    ) {
         let monitor = Rc::clone(self);
         glib::spawn_future_local(async move {
-            let secret = monitor
-                .clipboard
-                .formats()
-                .contain_mime_type(PASSWORD_MANAGER_HINT);
-            let read = monitor.read_offer().await;
-            if let Some(Some(text)) = &read {
-                if secret {
-                    (monitor.hooks.observe)(text);
-                } else {
-                    monitor.accept(text.clone(), record);
-                }
+            let read = monitor.read_offer(true).await;
+            let read_ok = read.is_some();
+            if let Some(Some(content)) = read {
+                monitor.accept(content, record, new_offer);
             }
             if let Some(window) = window {
                 window.close();
             }
-            monitor.finish(read.is_some());
+            monitor.finish(read_ok);
         });
     }
 
-    fn accept(&self, text: String, record: bool) {
-        if text == self.sentinel {
+    fn accept(&self, content: ClipboardContent, record: bool, new_offer: bool) {
+        if self.clipboard.is_local()
+            || self
+                .clipboard
+                .formats()
+                .contain_mime_type(PASSWORD_MANAGER_HINT)
+            || matches!(&content, ClipboardContent::Text(text) if text == &self.sentinel)
+        {
             return;
         }
-        if (self.hooks.observe)(&text) && record && !(self.hooks.is_paused)() {
-            (self.hooks.record)(text);
-        }
+        (self.hooks.accept)(content, record && !(self.hooks.is_paused)(), new_offer);
     }
 
     /// `read_ok` is false when the selection could not be read even with focus, for

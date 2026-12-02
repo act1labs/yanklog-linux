@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use argon2::Argon2;
+use base64ct::{Base64, Encoding};
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use chrono::Utc;
@@ -34,6 +35,8 @@ struct BackupEntry {
     content_type: String,
     timestamp: String,
     is_favorite: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_data: Option<String>,
 }
 
 impl From<ClipboardEntry> for BackupEntry {
@@ -43,19 +46,32 @@ impl From<ClipboardEntry> for BackupEntry {
             content_type: entry.content_type,
             timestamp: entry.timestamp,
             is_favorite: entry.is_favorite,
+            image_data: entry.image_data.as_deref().map(Base64::encode_string),
         }
     }
 }
 
-impl From<BackupEntry> for ClipboardEntry {
-    fn from(entry: BackupEntry) -> Self {
-        Self {
+impl TryFrom<BackupEntry> for ClipboardEntry {
+    type Error = String;
+
+    fn try_from(entry: BackupEntry) -> Result<Self, Self::Error> {
+        let image_data = entry
+            .image_data
+            .as_deref()
+            .map(Base64::decode_vec)
+            .transpose()
+            .map_err(|_| "The backup image data is invalid.".to_string())?;
+        Ok(Self {
+            image_data: image_data.map(Into::into),
+            image_thumb: None,
+            image_width: None,
+            image_height: None,
             id: 0,
             content: entry.content,
             content_type: entry.content_type,
             timestamp: entry.timestamp,
             is_favorite: entry.is_favorite,
-        }
+        })
     }
 }
 
@@ -121,8 +137,8 @@ pub fn read_encrypted(path: &Path, password: &str) -> Result<BackupContents, Str
         entries: document
             .entries
             .into_iter()
-            .map(ClipboardEntry::from)
-            .collect(),
+            .map(ClipboardEntry::try_from)
+            .collect::<Result<_, _>>()?,
         config: document.config,
     })
 }
@@ -147,6 +163,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn encrypted_backup_preserves_images() {
+        use crate::Database;
+
+        let dir =
+            std::env::temp_dir().join(format!("yanklog-image-backup-{}", rand::random::<u64>()));
+        let path = dir.join("backup.yanklog");
+        let db =
+            Database::open_at_with_key(dir.clone(), &Database::generate_encryption_key()).unwrap();
+        let png = crate::clipboard::test_png();
+        let id = db.insert_image(&png).unwrap();
+        db.toggle_favorite(id).unwrap();
+        let original = db.get_entry(id).unwrap().unwrap();
+
+        write_encrypted(
+            &path,
+            "correct horse",
+            db.get_history_for_backup().unwrap(),
+            None,
+        )
+        .unwrap();
+        db.clear_history().unwrap();
+        let backup = read_encrypted(&path, "correct horse").unwrap();
+        let restored = db.restore_entry(&backup.entries[0]).unwrap();
+        let saved = db.get_entry(restored).unwrap().unwrap();
+        assert_eq!(saved.content, original.content);
+        assert_eq!(saved.content_type, "image");
+        assert_eq!(saved.timestamp, original.timestamp);
+        assert_eq!(saved.image_data.as_deref(), Some(png.as_slice()));
+        assert!(saved.is_favorite);
+        assert!(saved.image_thumb.is_some());
+        assert_eq!(saved.image_dimensions(), Some((2, 1)));
+
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn encrypted_backup_round_trip_and_wrong_password() {
         let path =
             std::env::temp_dir().join(format!("yanklog-backup-{}.yanklog", std::process::id()));
@@ -156,16 +209,19 @@ mod tests {
             content_type: "text".to_string(),
             timestamp: "2026-01-01T00:00:00Z".to_string(),
             is_favorite: true,
+            image_data: None,
+            image_thumb: None,
+            image_width: None,
+            image_height: None,
         };
         write_encrypted(&path, "correct horse", vec![entry], Some(Config::default())).unwrap();
         assert!(!fs::read(&path)
             .unwrap()
             .windows(12)
             .any(|bytes| bytes == b"private text"));
-        assert_eq!(
-            read_encrypted(&path, "correct horse").unwrap().entries[0].content,
-            "private text"
-        );
+        let backup = read_encrypted(&path, "correct horse").unwrap();
+        assert_eq!(backup.entries[0].content, "private text");
+        assert!(backup.entries[0].image_data.is_none());
         assert!(read_encrypted(&path, "wrong password").is_err());
         assert!(read_encrypted(&path, "correct horse")
             .unwrap()

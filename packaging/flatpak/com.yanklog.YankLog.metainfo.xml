@@ -5,6 +5,7 @@
   <project_license>MIT</project_license>
   <name>yanklog</name>
   <summary>Searchable clipboard history</summary>
+  <summary xml:lang="vi">Lịch sử bảng nhớ tạm có thể tìm kiếm</summary>
   <description>
     <p>
       yanklog keeps copied text searchable without sending clipboard content off your
@@ -19,6 +20,20 @@
     <p>
       Password-encrypted backups can move selected items or the complete history
       between yanklog installations.
+    </p>
+    <p xml:lang="vi">
+      yanklog giúp bạn tìm lại văn bản đã sao chép mà không gửi nội dung bảng nhớ tạm
+      ra khỏi thiết bị. Lịch sử được lưu trong cơ sở dữ liệu mã hóa trên thiết bị.
+      Bạn có thể tạm dừng ghi hoặc lọc nội dung bất cứ lúc nào.
+    </p>
+    <p xml:lang="vi">
+      Bạn có thể tìm kiếm toàn bộ lịch sử, ghim mục cần giữ, hoàn tác thao tác xóa nhầm
+      và mở cửa sổ Chọn nhanh bằng phím tắt hệ thống. Giới hạn lưu trữ và bộ lọc
+      quyền riêng tư giúp bạn kiểm soát nội dung được ghi và thời gian lưu.
+    </p>
+    <p xml:lang="vi">
+      Dùng bản sao lưu được mã hóa bằng mật khẩu để chuyển các mục đã chọn
+      hoặc toàn bộ lịch sử giữa các bản cài đặt yanklog.
     </p>
   </description>
   <launchable type="desktop-id">com.yanklog.YankLog.desktop</launchable>
