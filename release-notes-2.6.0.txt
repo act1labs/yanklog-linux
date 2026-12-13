@@ -1,0 +1,4 @@
+## What's New
+- Save clipboard images in history and encrypted backups.
+- Add Vietnamese translations.
+- Increase the Quick Pick item limit to 1000.
