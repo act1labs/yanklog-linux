@@ -1,3 +1,4 @@
+use crate::i18n::{tr, trf};
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -81,7 +82,7 @@ impl PauseState {
 
     pub fn monitoring_label(&self) -> String {
         if !self.is_paused() {
-            return "Monitoring".to_string();
+            return tr("Monitoring").to_string();
         }
         let remaining = self
             .until
@@ -92,9 +93,9 @@ impl PauseState {
         match remaining {
             Some(duration) => {
                 let minutes = duration.as_secs().div_ceil(60).max(1);
-                format!("Paused · {minutes} min left")
+                trf("Paused · {minutes} min left", &[("minutes", &minutes)])
             }
-            None => "Paused".to_string(),
+            None => tr("Paused").to_string(),
         }
     }
 
@@ -142,11 +143,15 @@ impl SecretHint {
     }
 
     pub fn is_recent(&self) -> bool {
+        self.seen_since(Instant::now() - Self::WINDOW)
+    }
+
+    pub fn seen_since(&self, start: Instant) -> bool {
         self.seen_at
             .lock()
             .ok()
             .and_then(|seen_at| *seen_at)
-            .is_some_and(|seen_at| seen_at.elapsed() < Self::WINDOW)
+            .is_some_and(|seen_at| seen_at >= start)
     }
 }
 
@@ -207,18 +212,18 @@ pub fn diff_rows(old: &[String], new: &[String]) -> (usize, usize, usize) {
 /// The history section an entry belongs to.
 pub fn section_title(is_pinned: bool, timestamp: &str, today: NaiveDate) -> &'static str {
     if is_pinned {
-        return "Pinned";
+        return tr("Pinned");
     }
     let Ok(parsed) = DateTime::parse_from_rfc3339(timestamp) else {
-        return "Earlier";
+        return tr("Earlier");
     };
     let date = parsed.with_timezone(&Local).date_naive();
     if date == today {
-        "Today"
+        tr("Today")
     } else if today.pred_opt() == Some(date) {
-        "Yesterday"
+        tr("Yesterday")
     } else {
-        "Earlier"
+        tr("Earlier")
     }
 }
 
@@ -236,11 +241,23 @@ pub fn truncate_preview(text: &str, max_chars: usize) -> String {
 pub fn content_summary(content: &str) -> String {
     let characters = content.chars().count();
     let lines = content.lines().count().max(1);
-    format!(
-        "{characters} character{} · {lines} line{}",
-        if characters == 1 { "" } else { "s" },
-        if lines == 1 { "" } else { "s" }
-    )
+    let characters = trf(
+        if characters == 1 {
+            "{count} character"
+        } else {
+            "{count} characters"
+        },
+        &[("count", &characters)],
+    );
+    let lines = trf(
+        if lines == 1 {
+            "{count} line"
+        } else {
+            "{count} lines"
+        },
+        &[("count", &lines)],
+    );
+    format!("{characters} · {lines}")
 }
 
 #[cfg(test)]

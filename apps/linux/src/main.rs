@@ -1,3 +1,6 @@
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod i18n;
+
 // Toolkit-independent logic, built and tested on every platform.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod logic;

@@ -7,8 +7,14 @@ mod updater;
 
 use std::sync::{Arc, Mutex};
 
-pub use clipboard::{copy_to_clipboard, system_clipboard_available, ClipboardMonitor};
-pub use config::{format_timestamp, Config, Keybindings, Privacy, Retention, ThemePreference};
+pub use clipboard::{
+    copy_to_clipboard, system_clipboard_available, ClipboardContent, ClipboardMonitor,
+    MAX_IMAGE_BYTES,
+};
+pub use config::{
+    format_timestamp, Config, Keybindings, Privacy, Retention, ThemePreference,
+    MAX_QUICK_PICK_ITEMS,
+};
 pub use database::{ClipboardEntry, Database};
 pub use profile::{Platform, Profile};
 pub use updater::{
@@ -46,6 +52,14 @@ pub struct ClipboardEntryRecord {
     pub timestamp: String,
     pub relative_timestamp: String,
     pub is_favorite: bool,
+    #[uniffi(default = None)]
+    pub image_data: Option<Vec<u8>>,
+    #[uniffi(default = None)]
+    pub image_thumb: Option<Vec<u8>>,
+    #[uniffi(default = None)]
+    pub image_width: Option<u32>,
+    #[uniffi(default = None)]
+    pub image_height: Option<u32>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -63,6 +77,10 @@ impl From<ClipboardEntry> for ClipboardEntryRecord {
             content_type: entry.content_type,
             timestamp: entry.timestamp,
             is_favorite: entry.is_favorite,
+            image_data: entry.image_data.map(|png| png.to_vec()),
+            image_thumb: entry.image_thumb.map(|png| png.to_vec()),
+            image_width: entry.image_width,
+            image_height: entry.image_height,
         }
     }
 }
@@ -290,6 +308,10 @@ impl YanklogStore {
 
     pub fn restore_entry(&self, entry: ClipboardEntryRecord) -> Result<i64, YanklogError> {
         let entry = ClipboardEntry {
+            image_data: entry.image_data.map(Arc::from),
+            image_thumb: entry.image_thumb.map(Arc::from),
+            image_width: entry.image_width,
+            image_height: entry.image_height,
             id: entry.id,
             content: entry.content,
             content_type: entry.content_type,
@@ -336,7 +358,7 @@ impl YanklogStore {
             .map_err(|_| YanklogError::Message {
                 message: "Database lock was poisoned.".to_string(),
             })?
-            .get_history(None)?;
+            .get_history_for_backup()?;
         let count = entries.len() as u64;
         backup::write_encrypted(std::path::Path::new(&path), &password, entries, None)
             .map_err(|message| YanklogError::Message { message })?;
@@ -357,7 +379,7 @@ impl YanklogStore {
             .map_err(|_| YanklogError::Message {
                 message: "Database lock was poisoned.".to_string(),
             })?
-            .get_history(None)?;
+            .get_history_for_backup()?;
         match scope.as_str() {
             "all" => {}
             "pinned" => entries.retain(|entry| entry.is_favorite),

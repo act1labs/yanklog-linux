@@ -13,10 +13,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 use yanklog_core::{
     check_for_update, copy_to_clipboard, install_profile_update, profile_release_notes,
-    system_clipboard_available, ClipboardMonitor, Config, Database, Platform, Profile,
-    ThemePreference,
+    system_clipboard_available, ClipboardContent, ClipboardEntry, ClipboardMonitor, Config,
+    Database, Platform, Profile, ThemePreference, MAX_IMAGE_BYTES, MAX_QUICK_PICK_ITEMS,
 };
 
+use crate::i18n::{self, tr, trf};
 use crate::logic::{
     content_summary, diff_rows, listen_for_signals, section_title, signal_running_instance,
     truncate_preview, PauseState, SecretHint,
@@ -332,14 +333,11 @@ button.entry-action:hover {
   padding: 6px;
 }
 
-.picker-list .history-row.quick-selected,
 .picker-list .history-row:selected {
   background: @yanklog_green;
 }
 
-.picker-list .history-row.quick-selected label,
 .picker-list .history-row:selected label,
-.picker-list .history-row.quick-selected image,
 .picker-list .history-row:selected image {
   color: white;
 }
@@ -424,6 +422,8 @@ pub fn run() {
         return;
     }
 
+    i18n::init(&Config::load(&profile()).unwrap_or_default().language);
+
     if std::env::args().any(|arg| arg == "--pick" || arg == "-p") {
         // The running app shows Quick Pick at once; a standalone picker is the fallback.
         if !signal_running_instance(&quick_pick_socket_path(&profile())) {
@@ -438,9 +438,9 @@ pub fn run() {
     for (name, description) in [
         (
             "background",
-            "Start hidden and wait for the keyring, as at login",
+            tr("Start hidden and wait for the keyring, as at login"),
         ),
-        ("hidden", "Start without showing the main window"),
+        ("hidden", tr("Start without showing the main window")),
     ] {
         application.add_main_option(
             name,
@@ -477,9 +477,10 @@ pub fn run() {
             starting.set(false);
             match result {
                 Ok(database) => build_main_window(&app, database, show_requested.get()),
-                Err(err) => {
-                    show_error_dialog(None, &format!("Failed to open yanklog database: {err}"))
-                }
+                Err(err) => show_error_dialog(
+                    None,
+                    &trf("Failed to open yanklog database: {err}", &[("err", &err)]),
+                ),
             }
             drop(hold);
         });
@@ -514,7 +515,9 @@ fn open_database_in_background(
             Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
             Err(mpsc::TryRecvError::Disconnected) => {
                 if let Some(on_complete) = on_complete.take() {
-                    on_complete(Err("The database worker stopped unexpectedly.".to_string()));
+                    on_complete(Err(
+                        tr("The database worker stopped unexpectedly.").to_string()
+                    ));
                 }
                 glib::ControlFlow::Break
             }
@@ -647,14 +650,14 @@ fn build_main_window(app: &adw::Application, database: Database, present_window:
     header.set_title_widget(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
     // Closing the window keeps yanklog running, so quitting must not depend on a tray.
     header.pack_end(&main_menu_button(app));
-    let settings_button = gtk::Button::with_label("Settings");
-    let pause_button = gtk::Button::with_label("Pause");
+    let settings_button = gtk::Button::with_label(tr("Settings"));
+    let pause_button = gtk::Button::with_label(tr("Pause"));
     let pause_options_button = gtk::MenuButton::new();
     pause_options_button.set_icon_name("pan-down-symbolic");
-    pause_options_button.set_tooltip_text(Some("Timed pause options"));
+    pause_options_button.set_tooltip_text(Some(tr("Timed pause options")));
 
     let search_entry = gtk::SearchEntry::builder()
-        .placeholder_text("Search clipboard history")
+        .placeholder_text(tr("Search clipboard history"))
         .build();
     search_entry.add_css_class("search-entry");
 
@@ -662,7 +665,7 @@ fn build_main_window(app: &adw::Application, database: Database, present_window:
     title_label.set_xalign(0.0);
     title_label.add_css_class("app-title");
 
-    let monitoring_label = gtk::Label::new(Some("Monitoring"));
+    let monitoring_label = gtk::Label::new(Some(tr("Monitoring")));
     monitoring_label.set_valign(gtk::Align::Center);
     monitoring_label.add_css_class("status-pill");
 
@@ -684,7 +687,7 @@ fn build_main_window(app: &adw::Application, database: Database, present_window:
     let action_status = gtk::Label::new(None);
     action_status.set_xalign(0.0);
     action_status.add_css_class("status-toast");
-    let undo_button = gtk::Button::with_label("Undo");
+    let undo_button = gtk::Button::with_label(tr("Undo"));
     undo_button.set_visible(false);
 
     let pause_popover = build_pause_popover(
@@ -712,12 +715,12 @@ fn build_main_window(app: &adw::Application, database: Database, present_window:
         .child(&list)
         .build();
 
-    let privacy_note = gtk::Label::new(Some("Encrypted on this device"));
+    let privacy_note = gtk::Label::new(Some(tr("Encrypted on this device")));
     privacy_note.add_css_class("footer-note");
-    let clear_button = gtk::Button::with_label("Clear all…");
+    let clear_button = gtk::Button::with_label(tr("Clear all…"));
     clear_button.add_css_class("destructive-action");
-    let previous_button = gtk::Button::with_label("Previous");
-    let next_button = gtk::Button::with_label("Next");
+    let previous_button = gtk::Button::with_label(tr("Previous"));
+    let next_button = gtk::Button::with_label(tr("Next"));
     let footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     footer_spacer.set_hexpand(true);
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -866,10 +869,10 @@ fn build_main_window(app: &adw::Application, database: Database, present_window:
         pause_button.connect_clicked(move |button| {
             if pause_state.is_paused() {
                 pause_state.resume();
-                show_status(&action_status, "Monitoring resumed");
+                show_status(&action_status, tr("Monitoring resumed"));
             } else {
                 pause_state.pause(None);
-                show_status(&action_status, "Monitoring paused");
+                show_status(&action_status, tr("Monitoring paused"));
             }
             update_pause_ui(&pause_state, button, &monitoring_label);
         });
@@ -930,7 +933,7 @@ fn maybe_show_onboarding(
         .unwrap_or_default();
     let window = gtk::ApplicationWindow::builder()
         .application(app)
-        .title("Welcome to yanklog")
+        .title(tr("Welcome to yanklog"))
         .modal(true)
         .transient_for(parent)
         .default_width(560)
@@ -941,28 +944,28 @@ fn maybe_show_onboarding(
     stack.set_transition_type(gtk::StackTransitionType::SlideLeftRight);
 
     let welcome = onboarding_page(
-        "Private clipboard history",
-        "yanklog keeps your clipboard history encrypted on this computer. Your clipboard content is not transmitted anywhere.",
+        tr("Private clipboard history"),
+        tr("yanklog keeps your clipboard history encrypted on this computer. Your clipboard content is not transmitted anywhere."),
     );
     let protections = onboarding_page(
-        "Choose your protections",
-        "Sensitive-looking values can be filtered before they ever reach your history.",
+        tr("Choose your protections"),
+        tr("Sensitive-looking values can be filtered before they ever reach your history."),
     );
-    let ignore_secrets = gtk::CheckButton::with_label("Ignore secret-like values");
+    let ignore_secrets = gtk::CheckButton::with_label(tr("Ignore secret-like values"));
     ignore_secrets.set_active(config.privacy.ignore_secret_like);
-    let ignore_codes = gtk::CheckButton::with_label("Ignore one-time codes");
+    let ignore_codes = gtk::CheckButton::with_label(tr("Ignore one-time codes"));
     ignore_codes.set_active(config.privacy.ignore_one_time_codes);
     protections.append(&ignore_secrets);
     protections.append(&ignore_codes);
 
     let ready = onboarding_page(
-        "Ready for faster copying",
-        "Add the Quick Pick command to your desktop keyboard shortcuts, then copy something to try yanklog.",
+        tr("Ready for faster copying"),
+        tr("Add the Quick Pick command to your desktop keyboard shortcuts, then copy something to try yanklog."),
     );
-    ready.append(&info_row("Quick Pick", &quick_picker_command_text()));
-    let copy_command = gtk::Button::with_label("Copy Quick Pick Command");
+    ready.append(&info_row(tr("Quick Pick"), &quick_picker_command_text()));
+    let copy_command = gtk::Button::with_label(tr("Copy Quick Pick Command"));
     copy_command.set_halign(gtk::Align::Start);
-    let launch_at_startup = gtk::CheckButton::with_label("Start yanklog when I sign in");
+    let launch_at_startup = gtk::CheckButton::with_label(tr("Start yanklog when I sign in"));
     launch_at_startup.set_active(config.launch_at_startup);
     ready.append(&copy_command);
     ready.append(&launch_at_startup);
@@ -973,9 +976,9 @@ fn maybe_show_onboarding(
     stack.set_visible_child_name("welcome");
 
     let page = Rc::new(Cell::new(0_u8));
-    let back = gtk::Button::with_label("Back");
+    let back = gtk::Button::with_label(tr("Back"));
     back.set_sensitive(false);
-    let next = gtk::Button::with_label("Continue");
+    let next = gtk::Button::with_label(tr("Continue"));
     next.add_css_class("suggested-action");
     let status = gtk::Label::new(None);
     status.set_xalign(0.0);
@@ -985,7 +988,7 @@ fn maybe_show_onboarding(
         let status = status.clone();
         copy_command.connect_clicked(move |_| {
             let _ = set_clipboard_text(&quick_picker_command_text());
-            show_status(&status, "Quick Pick command copied");
+            show_status(&status, tr("Quick Pick command copied"));
         });
     }
     {
@@ -1002,7 +1005,7 @@ fn maybe_show_onboarding(
                 _ => "ready",
             });
             back_button.set_sensitive(next_page > 0);
-            next_button.set_label("Continue");
+            next_button.set_label(tr("Continue"));
         });
     }
     {
@@ -1022,7 +1025,11 @@ fn maybe_show_onboarding(
                     "ready"
                 });
                 back.set_sensitive(true);
-                button.set_label(if next_page == 2 { "Finish" } else { "Continue" });
+                button.set_label(if next_page == 2 {
+                    tr("Finish")
+                } else {
+                    tr("Continue")
+                });
                 return;
             }
 
@@ -1049,7 +1056,10 @@ fn maybe_show_onboarding(
                     match result {
                         Ok(enabled) if enabled == next_config.launch_at_startup => {
                             if let Err(error) = next_config.save_linux_app(&profile) {
-                                show_status(&status, &format!("Could not save settings: {error}"));
+                                show_status(
+                                    &status,
+                                    &trf("Could not save settings: {error}", &[("error", &error)]),
+                                );
                                 return;
                             }
                             if let Ok(mut shared) = state.config.lock() {
@@ -1063,7 +1073,7 @@ fn maybe_show_onboarding(
                         }
                         Ok(_) => show_status(
                             &status,
-                            "Start at login was not enabled by the desktop portal.",
+                            tr("Start at login was not enabled by the desktop portal."),
                         ),
                         Err(error) => show_status(&status, &error),
                     }
@@ -1071,7 +1081,10 @@ fn maybe_show_onboarding(
                 return;
             }
             if let Err(error) = next_config.save_linux_app(&profile) {
-                show_status(&status, &format!("Could not save settings: {error}"));
+                show_status(
+                    &status,
+                    &trf("Could not save settings: {error}", &[("error", &error)]),
+                );
                 return;
             }
             if let Ok(mut shared) = state.config.lock() {
@@ -1157,9 +1170,7 @@ fn open_database_with_secure_key(
             if data_dir.join("history.db").exists() && !data_dir.join("secret.key").exists() {
                 // The existing history's key lives in Secret Service. Falling back would
                 // create a new local key that cannot open it.
-                return Err(format!(
-                    "Secure key storage is unavailable ({error}). Unlock your keyring and start yanklog again."
-                ));
+                return Err(trf("Secure key storage is unavailable ({error}). Unlock your keyring and start yanklog again.", &[("error", &error)]));
             }
             eprintln!(
                 "Secure key storage unavailable; using the protected local key file: {error}"
@@ -1186,7 +1197,7 @@ fn resolve_secure_database_key(profile: &Profile) -> Result<(String, Option<Path
         Ok(key) if Database::is_valid_encryption_key(key.trim()) => {
             return Ok((key.trim().to_string(), None));
         }
-        Ok(_) => return Err("The stored database key is invalid.".to_string()),
+        Ok(_) => return Err(tr("The stored database key is invalid.").to_string()),
         Err(keyring::Error::NoEntry) => {}
         Err(error) => return Err(error.to_string()),
     }
@@ -1222,7 +1233,7 @@ fn resolve_secure_database_key(profile: &Profile) -> Result<(String, Option<Path
             return if Database::is_valid_encryption_key(&key) {
                 Ok((key, None))
             } else {
-                Err("The stored database key is invalid.".to_string())
+                Err(tr("The stored database key is invalid.").to_string())
             };
         }
 
@@ -1231,7 +1242,7 @@ fn resolve_secure_database_key(profile: &Profile) -> Result<(String, Option<Path
             set_aside_unreadable_history(profile);
         }
         keyring
-            .create_item("yanklog database key", &attributes, key.as_str(), true)
+            .create_item(tr("yanklog database key"), &attributes, key.as_str(), true)
             .await
             .map_err(|error| error.to_string())?;
         Ok((key, migrated_path))
@@ -1244,11 +1255,15 @@ fn legacy_or_new_database_key(profile: &Profile) -> Result<(String, Option<PathB
     if !legacy_key_path.exists() {
         return Ok((Database::generate_encryption_key(), None));
     }
-    let key = std::fs::read_to_string(&legacy_key_path)
-        .map_err(|error| format!("Could not read the existing database key: {error}"))?;
+    let key = std::fs::read_to_string(&legacy_key_path).map_err(|error| {
+        trf(
+            "Could not read the existing database key: {error}",
+            &[("error", &error)],
+        )
+    })?;
     let key = key.trim().to_string();
     if !Database::is_valid_encryption_key(&key) {
-        return Err("The existing database key is invalid.".to_string());
+        return Err(tr("The existing database key is invalid.").to_string());
     }
     Ok((key, Some(legacy_key_path)))
 }
@@ -1289,10 +1304,13 @@ fn build_pause_popover(
     options.set_margin_end(8);
 
     let choices = [
-        ("Pause for 15 minutes", Some(Duration::from_secs(15 * 60))),
-        ("Pause for 1 hour", Some(Duration::from_secs(60 * 60))),
-        ("Pause until tomorrow", pause_until_tomorrow_duration()),
-        ("Pause indefinitely", None),
+        (
+            tr("Pause for 15 minutes"),
+            Some(Duration::from_secs(15 * 60)),
+        ),
+        (tr("Pause for 1 hour"), Some(Duration::from_secs(60 * 60))),
+        (tr("Pause until tomorrow"), pause_until_tomorrow_duration()),
+        (tr("Pause indefinitely"), None),
     ];
     for (label, duration) in choices {
         let button = gtk::Button::with_label(label);
@@ -1327,7 +1345,7 @@ fn update_pause_ui(
     monitoring_label: &gtk::Label,
 ) {
     let paused = pause_state.is_paused();
-    pause_button.set_label(if paused { "Resume" } else { "Pause" });
+    pause_button.set_label(if paused { tr("Resume") } else { tr("Pause") });
     monitoring_label.set_text(&pause_state.monitoring_label());
     if paused {
         monitoring_label.add_css_class("paused");
@@ -1346,10 +1364,10 @@ fn main_menu_button(app: &adw::Application) -> gtk::MenuButton {
     app.set_accels_for_action("app.quit", &["<Control>q"]);
 
     let menu = gtk::gio::Menu::new();
-    menu.append(Some("Quit yanklog"), Some("app.quit"));
+    menu.append(Some(tr("Quit yanklog")), Some("app.quit"));
     gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
-        .tooltip_text("Main menu")
+        .tooltip_text(tr("Main menu"))
         .menu_model(&menu)
         .build()
 }
@@ -1464,18 +1482,18 @@ enum UpdateStatusResult {
 fn show_update_status_window(app: &adw::Application) {
     let update_window = gtk::ApplicationWindow::builder()
         .application(app)
-        .title("Check for update")
+        .title(tr("Check for update"))
         .decorated(true)
         // A fixed-size window follows its content, growing only when release notes
         // and the install buttons appear.
         .resizable(false)
         .build();
 
-    let title = gtk::Label::new(Some("Software Update"));
+    let title = gtk::Label::new(Some(tr("Software Update")));
     title.set_xalign(0.0);
     title.add_css_class("dialog-title");
 
-    let status = gtk::Label::new(Some("Checking for update..."));
+    let status = gtk::Label::new(Some(tr("Checking for update...")));
     status.set_xalign(0.0);
     status.set_wrap(true);
     status.set_width_chars(40);
@@ -1502,13 +1520,13 @@ fn show_update_status_window(app: &adw::Application) {
     notes_scroller.add_css_class("settings-card");
     notes_scroller.set_visible(false);
 
-    let install_button = gtk::Button::with_label("Install update");
+    let install_button = gtk::Button::with_label(tr("Install update"));
     install_button.add_css_class("suggested-action");
     install_button.set_visible(false);
-    let skip_button = gtk::Button::with_label("Skip this version");
+    let skip_button = gtk::Button::with_label(tr("Skip this version"));
     skip_button.set_visible(false);
 
-    let close_button = gtk::Button::with_label("Close");
+    let close_button = gtk::Button::with_label(tr("Close"));
     {
         let update_window = update_window.clone();
         close_button.connect_clicked(move |_| update_window.close());
@@ -1559,14 +1577,17 @@ fn show_update_status_window(app: &adw::Application) {
     glib::timeout_add_local(Duration::from_millis(150), move || {
         match receiver.try_recv() {
             Ok(UpdateStatusResult::Available(version, notes)) => {
-                status.set_text(&format!("Update available: yanklog {version}"));
+                status.set_text(&trf(
+                    "Update available: yanklog {version}",
+                    &[("version", &version)],
+                ));
                 install_button.set_visible(true);
                 skip_button.set_visible(true);
                 if let Some(notes) = notes {
                     release_notes.set_text(&notes);
                     notes_scroller.set_visible(true);
                 } else {
-                    release_notes.set_text("Release notes are not available for this version.");
+                    release_notes.set_text(tr("Release notes are not available for this version."));
                     notes_scroller.set_visible(true);
                 }
                 {
@@ -1589,7 +1610,10 @@ fn show_update_status_window(app: &adw::Application) {
                     move |_| {
                         close_button.set_sensitive(false);
                         install_button.set_sensitive(false);
-                        status.set_text(&format!("Installing yanklog {install_version}..."));
+                        status.set_text(&trf(
+                            "Installing yanklog {install_version}...",
+                            &[("install_version", &install_version)],
+                        ));
 
                         let profile = profile();
                         let version = install_version.clone();
@@ -1611,8 +1635,9 @@ fn show_update_status_window(app: &adw::Application) {
                             move || match receiver.try_recv() {
                                 Ok(Ok(_)) => {
                                     if let Err(err) = relaunch_after_update(&update_window) {
-                                        status.set_text(&format!(
-                                            "Update installed, but restart failed:\n\n{err}"
+                                        status.set_text(&trf(
+                                            "Update installed, but restart failed:\n\n{err}",
+                                            &[("err", &err)],
                                         ));
                                         close_button.set_sensitive(true);
                                         glib::ControlFlow::Break
@@ -1621,14 +1646,17 @@ fn show_update_status_window(app: &adw::Application) {
                                     }
                                 }
                                 Ok(Err(err)) => {
-                                    status.set_text(&format!("Update failed:\n\n{err}"));
+                                    status.set_text(&trf(
+                                        "Update failed:\n\n{err}",
+                                        &[("err", &err)],
+                                    ));
                                     close_button.set_sensitive(true);
                                     install_button.set_sensitive(true);
                                     glib::ControlFlow::Break
                                 }
                                 Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
                                 Err(mpsc::TryRecvError::Disconnected) => {
-                                    status.set_text("Update failed.");
+                                    status.set_text(tr("Update failed."));
                                     close_button.set_sensitive(true);
                                     install_button.set_sensitive(true);
                                     glib::ControlFlow::Break
@@ -1640,24 +1668,27 @@ fn show_update_status_window(app: &adw::Application) {
                 glib::ControlFlow::Break
             }
             Ok(UpdateStatusResult::Current) => {
-                status.set_text(&format!("yanklog is already up to date ({APP_VERSION})."));
+                status.set_text(&trf(
+                    "yanklog is already up to date ({APP_VERSION}).",
+                    &[("APP_VERSION", &APP_VERSION)],
+                ));
                 glib::ControlFlow::Break
             }
             Ok(UpdateStatusResult::Disabled) => {
                 status.set_text(if is_flatpak_build() {
-                    "Updates are managed by Flatpak."
+                    tr("Updates are managed by Flatpak.")
                 } else {
-                    "Updates are disabled for yanklog dev builds."
+                    tr("Updates are disabled for yanklog dev builds.")
                 });
                 glib::ControlFlow::Break
             }
             Ok(UpdateStatusResult::Failed(err)) => {
-                status.set_text(&format!("Update check failed:\n\n{err}"));
+                status.set_text(&trf("Update check failed:\n\n{err}", &[("err", &err)]));
                 glib::ControlFlow::Break
             }
             Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
             Err(mpsc::TryRecvError::Disconnected) => {
-                status.set_text("Update check failed.");
+                status.set_text(tr("Update check failed."));
                 glib::ControlFlow::Break
             }
         }
@@ -1665,7 +1696,8 @@ fn show_update_status_window(app: &adw::Application) {
 }
 
 fn relaunch_after_update(window: &gtk::ApplicationWindow) -> Result<(), String> {
-    let launcher = linux_launcher_path().ok_or_else(|| "Could not resolve app path".to_string())?;
+    let launcher =
+        linux_launcher_path().ok_or_else(|| tr("Could not resolve app path").to_string())?;
     let current_pid = std::process::id().to_string();
     Command::new("sh")
         .arg("-c")
@@ -1677,7 +1709,7 @@ fn relaunch_after_update(window: &gtk::ApplicationWindow) -> Result<(), String> 
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|err| format!("Failed to relaunch yanklog: {err}"))?;
+        .map_err(|err| trf("Failed to relaunch yanklog: {err}", &[("err", &err)]))?;
 
     if let Some(app) = window.application() {
         app.quit();
@@ -1695,13 +1727,13 @@ fn linux_launcher_path() -> Option<PathBuf> {
 
 fn set_launch_at_startup(profile: &Profile, enabled: bool) -> Result<(), String> {
     if is_flatpak_build() {
-        return Err("Startup registration is managed outside the Flatpak sandbox.".to_string());
+        return Err(tr("Startup registration is managed outside the Flatpak sandbox.").to_string());
     }
 
     let config_home = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .ok_or_else(|| "Could not resolve config directory".to_string())?;
+        .ok_or_else(|| tr("Could not resolve config directory").to_string())?;
     let autostart_dir = config_home.join("autostart");
     let desktop_file = autostart_dir.join(if profile.dev {
         "com.yanklog.dev.autostart.desktop"
@@ -1712,21 +1744,26 @@ fn set_launch_at_startup(profile: &Profile, enabled: bool) -> Result<(), String>
     if !enabled {
         if desktop_file.exists() {
             std::fs::remove_file(&desktop_file)
-                .map_err(|err| format!("Could not remove startup entry: {err}"))?;
+                .map_err(|err| trf("Could not remove startup entry: {err}", &[("err", &err)]))?;
         }
         return Ok(());
     }
 
-    let launcher = linux_launcher_path().ok_or_else(|| "Could not resolve app path".to_string())?;
-    std::fs::create_dir_all(&autostart_dir)
-        .map_err(|err| format!("Could not create startup directory: {err}"))?;
+    let launcher =
+        linux_launcher_path().ok_or_else(|| tr("Could not resolve app path").to_string())?;
+    std::fs::create_dir_all(&autostart_dir).map_err(|err| {
+        trf(
+            "Could not create startup directory: {err}",
+            &[("err", &err)],
+        )
+    })?;
     let name = profile.display_name();
     let exec = desktop_exec_quote(&launcher);
     let content = format!(
-        "[Desktop Entry]\nType=Application\nName={name}\nComment=Start {name} at login\nExec={exec} --background\nIcon=com.yanklog.app\nTerminal=false\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n"
+        "[Desktop Entry]\nType=Application\nName={name}\nName[vi]={name}\nComment=Start {name} at login\nComment[vi]=Khởi động {name} cùng hệ thống\nExec={exec} --background\nIcon=com.yanklog.app\nTerminal=false\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n"
     );
     std::fs::write(&desktop_file, content)
-        .map_err(|err| format!("Could not write startup entry: {err}"))?;
+        .map_err(|err| trf("Could not write startup entry: {err}", &[("err", &err)]))?;
     Ok(())
 }
 
@@ -1738,15 +1775,23 @@ fn request_flatpak_launch_at_startup(
     thread::spawn(move || {
         let result = async_io::block_on(async move {
             let request = Background::request()
-                .reason("Start yanklog at login to monitor your clipboard.")
+                .reason(tr("Start yanklog at login to monitor your clipboard."))
                 .auto_start(enabled)
                 .command(["yanklog", "--background"])
                 .send()
                 .await
-                .map_err(|error| format!("Could not request startup permission: {error}"))?;
-            let response = request
-                .response()
-                .map_err(|error| format!("Startup permission request failed: {error}"))?;
+                .map_err(|error| {
+                    trf(
+                        "Could not request startup permission: {error}",
+                        &[("error", &error)],
+                    )
+                })?;
+            let response = request.response().map_err(|error| {
+                trf(
+                    "Startup permission request failed: {error}",
+                    &[("error", &error)],
+                )
+            })?;
             Ok(response.auto_start())
         });
         let _ = sender.send(result);
@@ -1765,7 +1810,7 @@ fn request_flatpak_launch_at_startup(
             Err(mpsc::TryRecvError::Disconnected) => {
                 if let Some(on_complete) = on_complete.take() {
                     on_complete(Err(
-                        "Startup permission request stopped unexpectedly.".to_string()
+                        tr("Startup permission request stopped unexpectedly.").to_string()
                     ));
                 }
                 glib::ControlFlow::Break
@@ -1808,7 +1853,7 @@ impl ksni::Tray for YanklogTray {
 
     fn title(&self) -> String {
         if self.pause_state.is_paused() {
-            "yanklog · monitoring paused".to_string()
+            tr("yanklog · monitoring paused").to_string()
         } else {
             "yanklog".to_string()
         }
@@ -1827,7 +1872,7 @@ impl ksni::Tray for YanklogTray {
         use ksni::menu::*;
         let mut items: Vec<ksni::MenuItem<Self>> = vec![
             StandardItem {
-                label: "Show yanklog".into(),
+                label: tr("Show yanklog").into(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.sender.send(TrayCommand::Show);
                 }),
@@ -1835,7 +1880,7 @@ impl ksni::Tray for YanklogTray {
             }
             .into(),
             StandardItem {
-                label: "Quick Pick".into(),
+                label: tr("Quick Pick").into(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.sender.send(TrayCommand::QuickPick);
                 }),
@@ -1847,7 +1892,7 @@ impl ksni::Tray for YanklogTray {
         if self.pause_state.is_paused() {
             items.push(
                 StandardItem {
-                    label: "Resume Monitoring".into(),
+                    label: tr("Resume Monitoring").into(),
                     activate: Box::new(|tray: &mut Self| {
                         let _ = tray.sender.send(TrayCommand::Resume);
                     }),
@@ -1858,10 +1903,10 @@ impl ksni::Tray for YanklogTray {
         } else {
             items.push(
                 SubMenu {
-                    label: "Pause Monitoring".into(),
+                    label: tr("Pause Monitoring").into(),
                     submenu: vec![
                         StandardItem {
-                            label: "15 minutes".into(),
+                            label: tr("15 minutes").into(),
                             activate: Box::new(|tray: &mut Self| {
                                 let _ = tray.sender.send(TrayCommand::PauseFor(Some(15 * 60)));
                             }),
@@ -1869,7 +1914,7 @@ impl ksni::Tray for YanklogTray {
                         }
                         .into(),
                         StandardItem {
-                            label: "1 hour".into(),
+                            label: tr("1 hour").into(),
                             activate: Box::new(|tray: &mut Self| {
                                 let _ = tray.sender.send(TrayCommand::PauseFor(Some(60 * 60)));
                             }),
@@ -1877,7 +1922,7 @@ impl ksni::Tray for YanklogTray {
                         }
                         .into(),
                         StandardItem {
-                            label: "Until tomorrow".into(),
+                            label: tr("Until tomorrow").into(),
                             activate: Box::new(|tray: &mut Self| {
                                 let _ = tray.sender.send(TrayCommand::PauseUntilTomorrow);
                             }),
@@ -1885,7 +1930,7 @@ impl ksni::Tray for YanklogTray {
                         }
                         .into(),
                         StandardItem {
-                            label: "Indefinitely".into(),
+                            label: tr("Indefinitely").into(),
                             activate: Box::new(|tray: &mut Self| {
                                 let _ = tray.sender.send(TrayCommand::PauseFor(None));
                             }),
@@ -1902,7 +1947,10 @@ impl ksni::Tray for YanklogTray {
         if let Some(version) = &self.update_available {
             items.push(
                 StandardItem {
-                    label: format!("Update available: yanklog {version}"),
+                    label: trf(
+                        "Update available: yanklog {version}",
+                        &[("version", &version)],
+                    ),
                     activate: Box::new(|tray: &mut Self| {
                         let _ = tray.sender.send(TrayCommand::CheckUpdate);
                     }),
@@ -1915,7 +1963,7 @@ impl ksni::Tray for YanklogTray {
         if !is_flatpak_build() {
             items.push(
                 StandardItem {
-                    label: "Check for update".into(),
+                    label: tr("Check for update").into(),
                     activate: Box::new(|tray: &mut Self| {
                         let _ = tray.sender.send(TrayCommand::CheckUpdate);
                     }),
@@ -1927,7 +1975,7 @@ impl ksni::Tray for YanklogTray {
 
         items.extend([
             StandardItem {
-                label: "Settings".into(),
+                label: tr("Settings").into(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.sender.send(TrayCommand::Settings);
                 }),
@@ -1936,7 +1984,7 @@ impl ksni::Tray for YanklogTray {
             .into(),
             MenuItem::Separator,
             StandardItem {
-                label: "Quit".into(),
+                label: tr("Quit").into(),
                 icon_name: "application-exit".into(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.sender.send(TrayCommand::Quit);
@@ -2186,7 +2234,7 @@ fn load_history_page(state: &AppState, query: &str) -> Result<HistoryPage, Strin
     let database = state
         .database
         .lock()
-        .map_err(|_| "the database is unavailable".to_string())?;
+        .map_err(|_| tr("the database is unavailable").to_string())?;
     let total = if query.is_empty() {
         database.count_entries()
     } else {
@@ -2225,10 +2273,11 @@ impl RowSpec {
             RowSpec::Header(title) => format!("header:{title}"),
             RowSpec::Message(message) => format!("message:{message}"),
             RowSpec::Entry(entry) => format!(
-                "entry:{}:{}:{}:{preview_limit}",
+                "entry:{}:{}:{}:{}:{preview_limit}",
                 entry.id,
                 entry.is_favorite,
-                yanklog_core::format_timestamp(&entry.timestamp)
+                entry.timestamp,
+                i18n::format_timestamp(&entry.timestamp)
             ),
         }
     }
@@ -2249,16 +2298,23 @@ fn refresh_entries(state: &AppState, query: Option<String>) {
             state
                 .next_button
                 .set_sensitive(offset.saturating_add(entries.len()) < total);
-            let result_text = if total == 0 {
-                "0 items".to_string()
-            } else if total <= HISTORY_PAGE_SIZE {
-                format!("{total} item{}", if total == 1 { "" } else { "s" })
+            let result_text = if total <= HISTORY_PAGE_SIZE {
+                trf(
+                    if total == 1 {
+                        "{count} item"
+                    } else {
+                        "{count} items"
+                    },
+                    &[("count", &total)],
+                )
             } else {
-                format!(
-                    "{}–{} of {}",
-                    offset + 1,
-                    offset.saturating_add(entries.len()),
-                    total
+                trf(
+                    "{first}–{last} of {total}",
+                    &[
+                        ("first", &(offset + 1)),
+                        ("last", &offset.saturating_add(entries.len())),
+                        ("total", &total),
+                    ],
                 )
             };
             state.result_label.set_text(&result_text);
@@ -2266,9 +2322,9 @@ fn refresh_entries(state: &AppState, query: Option<String>) {
             if entries.is_empty() {
                 vec![RowSpec::Message(
                     if query.is_empty() {
-                        "No clipboard history yet"
+                        tr("No clipboard history yet")
                     } else {
-                        "No matching clipboard items"
+                        tr("No matching clipboard items")
                     }
                     .to_string(),
                 )]
@@ -2293,10 +2349,10 @@ fn refresh_entries(state: &AppState, query: Option<String>) {
             state.result_label.set_text("");
             show_status(
                 &state.status_label,
-                &format!("Could not read history: {error}"),
+                &trf("Could not read history: {error}", &[("error", &error)]),
             );
             vec![RowSpec::Message(
-                "Clipboard history is unavailable".to_string(),
+                tr("Clipboard history is unavailable").to_string(),
             )]
         }
     };
@@ -2341,14 +2397,6 @@ fn database_data_version(state: &AppState) -> Option<i64> {
         .and_then(|database| database.data_version().ok())
 }
 
-fn append_empty_state(list: &gtk::ListBox, message: &str, margin: i32) {
-    let label = gtk::Label::new(Some(message));
-    label.add_css_class("empty-state");
-    label.set_margin_top(margin);
-    label.set_margin_bottom(margin);
-    list.append(&label);
-}
-
 fn section_header_row(title: &str) -> gtk::ListBoxRow {
     let label = gtk::Label::new(Some(&title.to_uppercase()));
     label.set_xalign(0.0);
@@ -2373,12 +2421,76 @@ fn icon_action_button(icon_name: &str, tooltip: &str) -> gtk::Button {
 
 /// Copies an entry and tells the monitor, which would otherwise record the app's
 /// own copy as a new clipboard change.
-fn copy_entry_text(state: &AppState, content: &str) -> bool {
-    if !set_clipboard_text(content) {
+fn copy_entry(monitor: Option<&ClipboardMonitor>, entry: &ClipboardEntry) -> bool {
+    if entry.content_type == "image" {
+        let Some(png) = entry.image_data.as_deref() else {
+            return false;
+        };
+        if uses_system_clipboard() {
+            if let Some(monitor) = monitor {
+                return monitor.copy_png(png);
+            }
+        }
+        return crate::focus_capture::set_png(png);
+    }
+
+    if !set_clipboard_text(&entry.content) {
         return false;
     }
-    state.monitor.update_last_content(content);
+    if let Some(monitor) = monitor {
+        monitor.update_last_content(&entry.content);
+    }
     true
+}
+
+fn image_summary(entry: &ClipboardEntry) -> String {
+    match entry.image_dimensions() {
+        Some((width, height)) => trf(
+            "Image · {width}×{height}",
+            &[("width", &width), ("height", &height)],
+        ),
+        None => tr("Image").to_string(),
+    }
+}
+
+fn entry_summary(entry: &ClipboardEntry) -> String {
+    if entry.content_type == "image" {
+        image_summary(entry)
+    } else {
+        content_summary(&entry.content)
+    }
+}
+
+fn entry_preview(entry: &ClipboardEntry, limit: usize) -> String {
+    if entry.content_type == "image" {
+        image_summary(entry)
+    } else {
+        truncate_preview(&entry.content, limit)
+    }
+}
+
+fn entry_thumbnail_texture(entry: &ClipboardEntry) -> Option<gtk::gdk::Texture> {
+    let png = glib::Bytes::from_owned(entry.image_thumb.clone()?);
+    let stream = gtk::gio::MemoryInputStream::from_bytes(&png);
+    let pixbuf = gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale(
+        &stream,
+        40,
+        32,
+        true,
+        gtk::gio::Cancellable::NONE,
+    )
+    .ok()?;
+    Some(gtk::gdk::Texture::for_pixbuf(&pixbuf))
+}
+
+fn entry_thumbnail(entry: &ClipboardEntry) -> Option<gtk::Image> {
+    let thumbnail = gtk::Image::from_paintable(Some(&entry_thumbnail_texture(entry)?));
+    thumbnail.set_pixel_size(32);
+    Some(thumbnail)
+}
+
+fn png_texture(png: Arc<[u8]>) -> Option<gtk::gdk::Texture> {
+    gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(png)).ok()
 }
 
 fn history_row(
@@ -2398,14 +2510,14 @@ fn history_row(
     pin_mark.add_css_class("pin-mark");
     pin_mark.set_opacity(if entry.is_favorite { 1.0 } else { 0.0 });
 
-    let preview = gtk::Label::new(Some(&truncate_preview(&entry.content, preview_limit)));
+    let preview = gtk::Label::new(Some(&entry_preview(entry, preview_limit)));
     preview.set_xalign(0.0);
     preview.set_hexpand(true);
     preview.set_single_line_mode(true);
     preview.set_ellipsize(gtk::pango::EllipsizeMode::End);
     preview.add_css_class("row-preview");
 
-    let time = gtk::Label::new(Some(&yanklog_core::format_timestamp(&entry.timestamp)));
+    let time = gtk::Label::new(Some(&i18n::format_timestamp(&entry.timestamp)));
     time.add_css_class("row-meta");
 
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 2);
@@ -2413,10 +2525,14 @@ fn history_row(
     actions.set_valign(gtk::Align::Center);
     let pin_button = icon_action_button(
         "view-pin-symbolic",
-        if entry.is_favorite { "Unpin" } else { "Pin" },
+        if entry.is_favorite {
+            tr("Unpin")
+        } else {
+            tr("Pin")
+        },
     );
-    let detail_button = icon_action_button("view-reveal-symbolic", "Preview");
-    let delete_button = icon_action_button("user-trash-symbolic", "Delete");
+    let detail_button = icon_action_button("view-reveal-symbolic", tr("Preview"));
+    let delete_button = icon_action_button("user-trash-symbolic", tr("Delete"));
 
     {
         let action_state = state.clone_for_callbacks();
@@ -2430,9 +2546,9 @@ fn history_row(
             show_status(
                 &action_state.status_label,
                 if was_favorite {
-                    "Entry unpinned"
+                    tr("Entry unpinned")
                 } else {
-                    "Entry pinned"
+                    tr("Entry pinned")
                 },
             );
         });
@@ -2440,37 +2556,50 @@ fn history_row(
 
     {
         let action_state = state.clone_for_callbacks();
-        let entry = entry.clone();
+        let entry_id = entry.id;
         detail_button.connect_clicked(move |_| {
-            show_entry_detail_window(&entry, action_state.clone_for_callbacks())
-        });
-    }
-
-    {
-        let action_state = state.clone_for_callbacks();
-        let deleted_entry = entry.clone();
-        delete_button.connect_clicked(move |_| {
-            delete_entry_with_undo(&action_state, deleted_entry.clone());
-        });
-    }
-
-    {
-        let action_state = state.clone_for_callbacks();
-        let content = entry.content.clone();
-        let gesture = gtk::GestureClick::new();
-        gesture.connect_released(move |_, _, _, _| {
-            if copy_entry_text(&action_state, &content) {
-                show_status(&action_state.status_label, "Copied to clipboard");
+            if let Some(entry) = action_state.history_entry(entry_id) {
+                show_entry_detail_window(&entry, action_state.clone_for_callbacks());
             }
         });
-        preview.add_controller(gesture);
+    }
+
+    {
+        let action_state = state.clone_for_callbacks();
+        let entry_id = entry.id;
+        delete_button.connect_clicked(move |_| {
+            if let Some(entry) = action_state.history_entry(entry_id) {
+                delete_entry_with_undo(&action_state, entry);
+            }
+        });
+    }
+
+    let preview_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    preview_box.set_hexpand(true);
+    if let Some(thumbnail) = entry_thumbnail(entry) {
+        preview_box.append(&thumbnail);
+    }
+    preview_box.append(&preview);
+
+    {
+        let action_state = state.clone_for_callbacks();
+        let entry_id = entry.id;
+        let gesture = gtk::GestureClick::new();
+        gesture.connect_released(move |_, _, _, _| {
+            if let Some(entry) = action_state.history_entry(entry_id) {
+                if copy_entry(Some(&action_state.monitor), &entry) {
+                    show_status(&action_state.status_label, tr("Copied to clipboard"));
+                }
+            }
+        });
+        preview_box.add_controller(gesture);
     }
 
     actions.append(&pin_button);
     actions.append(&detail_button);
     actions.append(&delete_button);
     row_box.append(&pin_mark);
-    row_box.append(&preview);
+    row_box.append(&preview_box);
     row_box.append(&time);
     row_box.append(&actions);
     row.set_child(Some(&row_box));
@@ -2478,6 +2607,10 @@ fn history_row(
 }
 
 impl AppState {
+    fn history_entry(&self, id: i64) -> Option<ClipboardEntry> {
+        self.database.lock().ok()?.get_entry(id).ok().flatten()
+    }
+
     fn clone_for_callbacks(&self) -> Self {
         Self {
             database: Arc::clone(&self.database),
@@ -2506,14 +2639,14 @@ fn delete_entry_with_undo(state: &AppState, entry: yanklog_core::ClipboardEntry)
         .map(|database| database.delete_entry(entry.id).is_ok())
         .unwrap_or(false);
     if !deleted {
-        show_status(&state.status_label, "Could not delete entry");
+        show_status(&state.status_label, tr("Could not delete entry"));
         return;
     }
 
     state.last_deleted.replace(Some(entry));
     state.undo_button.set_visible(true);
     refresh_with_current_query(state);
-    show_status(&state.status_label, "Entry deleted");
+    show_status(&state.status_label, tr("Entry deleted"));
 }
 
 fn restore_last_deleted(state: &AppState) {
@@ -2530,10 +2663,10 @@ fn restore_last_deleted(state: &AppState) {
         state.undo_button.set_visible(false);
         state.page_offset.set(0);
         refresh_with_current_query(state);
-        show_status(&state.status_label, "Entry restored");
+        show_status(&state.status_label, tr("Entry restored"));
     } else {
         state.last_deleted.replace(Some(entry));
-        show_status(&state.status_label, "Could not restore entry");
+        show_status(&state.status_label, tr("Could not restore entry"));
     }
 }
 
@@ -2549,31 +2682,41 @@ fn show_clear_history_confirmation(parent: &gtk::ApplicationWindow, state: AppSt
         })
         .unwrap_or_default();
     if total == 0 {
-        show_status(&state.status_label, "Clipboard history is already empty");
+        show_status(
+            &state.status_label,
+            tr("Clipboard history is already empty"),
+        );
         return;
     }
 
     let dialog = gtk::Window::builder()
-        .title("Clear clipboard history?")
+        .title(tr("Clear clipboard history?"))
         .modal(true)
         .transient_for(parent)
         .default_width(440)
         .build();
-    let title = gtk::Label::new(Some("Clear clipboard history?"));
+    let title = gtk::Label::new(Some(tr("Clear clipboard history?")));
     title.set_xalign(0.0);
     title.add_css_class("dialog-title");
-    let message = gtk::Label::new(Some(&format!(
-        "This affects {total} saved item{}. You can keep pinned items, but clearing cannot be undone.",
-        if total == 1 { "" } else { "s" }
+    let message = gtk::Label::new(Some(&trf(
+        if total == 1 {
+            "This affects {total} saved item. You can keep pinned items, but clearing cannot be undone."
+        } else {
+            "This affects {total} saved items. You can keep pinned items, but clearing cannot be undone."
+        },
+        &[("total", &total)],
     )));
     message.set_xalign(0.0);
     message.set_wrap(true);
     message.add_css_class("settings-note");
 
-    let cancel_button = gtk::Button::with_label("Cancel");
-    let keep_pinned_button = gtk::Button::with_label(&format!("Clear {unpinned} unpinned"));
+    let cancel_button = gtk::Button::with_label(tr("Cancel"));
+    let keep_pinned_button = gtk::Button::with_label(&trf(
+        "Clear {unpinned} unpinned",
+        &[("unpinned", &unpinned)],
+    ));
     keep_pinned_button.set_sensitive(unpinned > 0);
-    let clear_all_button = gtk::Button::with_label(&format!("Clear all {total}"));
+    let clear_all_button = gtk::Button::with_label(&trf("Clear all {total}", &[("total", &total)]));
     clear_all_button.add_css_class("destructive-action");
 
     {
@@ -2594,7 +2737,7 @@ fn show_clear_history_confirmation(parent: &gtk::ApplicationWindow, state: AppSt
             refresh_with_current_query(&state);
             show_status(
                 &state.status_label,
-                &format!("Cleared {deleted} unpinned items"),
+                &trf("Cleared {deleted} unpinned items", &[("deleted", &deleted)]),
             );
             dialog.close();
         });
@@ -2608,7 +2751,7 @@ fn show_clear_history_confirmation(parent: &gtk::ApplicationWindow, state: AppSt
             }
             state.page_offset.set(0);
             refresh_with_current_query(&state);
-            show_status(&state.status_label, "Clipboard history cleared");
+            show_status(&state.status_label, tr("Clipboard history cleared"));
             dialog.close();
         });
     }
@@ -2649,21 +2792,25 @@ fn refresh_with_current_query(state: &AppState) {
 
 fn show_entry_detail_window(entry: &yanklog_core::ClipboardEntry, state: AppState) {
     let window = gtk::Window::builder()
-        .title("Preview")
+        .title(tr("Preview"))
         .default_width(620)
         .default_height(500)
         .decorated(true)
         .build();
 
-    let title = gtk::Label::new(Some("Preview"));
+    let title = gtk::Label::new(Some(tr("Preview")));
     title.set_xalign(0.0);
     title.add_css_class("dialog-title");
 
     let meta = gtk::Label::new(Some(&format!(
         "{} · {}{}",
-        yanklog_core::format_timestamp(&entry.timestamp),
-        content_summary(&entry.content),
-        if entry.is_favorite { " · Pinned" } else { "" }
+        i18n::format_timestamp(&entry.timestamp),
+        entry_summary(entry),
+        if entry.is_favorite {
+            tr(" · Pinned")
+        } else {
+            ""
+        }
     )));
     meta.set_xalign(0.0);
     meta.add_css_class("row-meta");
@@ -2676,28 +2823,37 @@ fn show_entry_detail_window(entry: &yanklog_core::ClipboardEntry, state: AppStat
     text.set_bottom_margin(12);
     text.set_left_margin(14);
     text.set_right_margin(14);
-    text.buffer().set_text(&entry.content);
-
-    let scroller = gtk::ScrolledWindow::builder()
-        .vexpand(true)
-        .child(&text)
-        .build();
+    let scroller = gtk::ScrolledWindow::builder().vexpand(true).build();
+    if entry.content_type == "image" {
+        let picture = gtk::Picture::new();
+        let texture = entry.image_data.clone().and_then(png_texture);
+        picture.set_paintable(texture.as_ref());
+        scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Never);
+        scroller.set_child(Some(&picture));
+    } else {
+        text.buffer().set_text(&entry.content);
+        scroller.set_child(Some(&text));
+    }
     scroller.add_css_class("settings-card");
 
-    let copy_button = gtk::Button::with_label("Copy");
+    let copy_button = gtk::Button::with_label(tr("Copy"));
     copy_button.add_css_class("suggested-action");
-    let pin_button = gtk::Button::with_label(if entry.is_favorite { "Unpin" } else { "Pin" });
-    let delete_button = gtk::Button::with_label("Delete");
+    let pin_button = gtk::Button::with_label(if entry.is_favorite {
+        tr("Unpin")
+    } else {
+        tr("Pin")
+    });
+    let delete_button = gtk::Button::with_label(tr("Delete"));
     delete_button.add_css_class("destructive-action");
-    let close_button = gtk::Button::with_label("Done");
+    let close_button = gtk::Button::with_label(tr("Done"));
 
     {
         let state = state.clone_for_callbacks();
-        let content = entry.content.clone();
+        let entry = entry.clone();
         let window = window.clone();
         copy_button.connect_clicked(move |_| {
-            if copy_entry_text(&state, &content) {
-                show_status(&state.status_label, "Copied to clipboard");
+            if copy_entry(Some(&state.monitor), &entry) {
+                show_status(&state.status_label, tr("Copied to clipboard"));
             }
             window.close();
         });
@@ -2716,9 +2872,9 @@ fn show_entry_detail_window(entry: &yanklog_core::ClipboardEntry, state: AppStat
             show_status(
                 &state.status_label,
                 if was_favorite {
-                    "Entry unpinned"
+                    tr("Entry unpinned")
                 } else {
-                    "Entry pinned"
+                    tr("Entry pinned")
                 },
             );
             window.close();
@@ -2773,11 +2929,14 @@ fn watch_clipboard_secret_hint(secret_hint: Arc<SecretHint>) {
     let Some(display) = gtk::gdk::Display::default() else {
         return;
     };
-    display.clipboard().connect_changed(move |clipboard| {
+    let clipboard = display.clipboard();
+    let update_hint = move |clipboard: &gtk::gdk::Clipboard| {
         if clipboard.formats().contain_mime_type(PASSWORD_MANAGER_HINT) {
             secret_hint.mark();
         }
-    });
+    };
+    update_hint(&clipboard);
+    clipboard.connect_changed(update_hint);
 }
 
 fn start_clipboard_monitor(
@@ -2790,42 +2949,55 @@ fn start_clipboard_monitor(
 ) {
     thread::spawn(move || loop {
         // Read the settings on every pass so changes apply without a restart.
-        let config = config
+        let (poll_interval, save_images) = config
             .lock()
-            .map(|config| config.clone())
-            .unwrap_or_default();
-        let poll_interval = Duration::from_millis(config.poll_interval_ms.max(100));
+            .map(|config| (config.poll_interval_ms, config.save_images))
+            .unwrap_or((500, true));
+        let poll_interval = Duration::from_millis(poll_interval.max(100));
 
-        if pause_state.is_paused() {
-            // Keep up with the clipboard so resuming never records an earlier copy.
-            monitor.mark_current_as_seen();
+        let poll_started = Instant::now();
+        if pause_state.is_paused() || secret_hint.is_recent() {
+            // Track skipped copies without encoding them or saving them later.
+            monitor.mark_current_as_seen(save_images);
             thread::sleep(poll_interval);
             continue;
         }
 
-        if let Some(content) = monitor.check_for_changes() {
+        if let Some(content) = monitor.poll(save_images) {
             // Give the main thread a moment to report a password-manager hint for this change.
             thread::sleep(Duration::from_millis(300));
-            if !secret_hint.is_recent() {
-                record_clipboard_text(&database, &config, &history_revision, &content);
+            if !pause_state.is_paused() && !secret_hint.seen_since(poll_started) {
+                let config = config
+                    .lock()
+                    .map(|config| config.clone())
+                    .unwrap_or_default();
+                record_clipboard(&database, &config, &history_revision, &content);
             }
         }
         thread::sleep(poll_interval);
     });
 }
 
-/// Saves captured text to history, applying the privacy rules and history limits.
-fn record_clipboard_text(
+/// Saves a clipboard change if allowed, then applies the history limits.
+fn record_clipboard(
     database: &Mutex<Database>,
     config: &Config,
     history_revision: &AtomicU64,
-    content: &str,
+    content: &ClipboardContent,
 ) {
-    if config.should_ignore_clipboard(content) {
+    let should_save = match content {
+        ClipboardContent::Text(text) => !config.should_ignore_clipboard(text),
+        ClipboardContent::Image(png) => config.save_images && png.len() <= MAX_IMAGE_BYTES,
+    };
+    if !should_save {
         return;
     }
     if let Ok(database) = database.lock() {
-        if database.insert_entry(content, "text").is_ok() {
+        let result = match content {
+            ClipboardContent::Text(text) => database.insert_entry(text, "text"),
+            ClipboardContent::Image(png) => database.insert_image(png),
+        };
+        if result.is_ok() {
             if config.max_history_size > 0 {
                 let _ = database.prune_old_entries(config.max_history_size);
             }
@@ -2862,13 +3034,27 @@ fn start_focus_capture(
 ) {
     let hooks = crate::focus_capture::Hooks {
         is_paused: Box::new(move || pause_state.is_paused()),
-        observe: Box::new(move |text| monitor.observe(text)),
-        record: Box::new(move |text| {
-            let config = config
-                .lock()
-                .map(|config| config.clone())
-                .unwrap_or_default();
-            record_clipboard_text(&database, &config, &history_revision, &text);
+        save_images: Box::new({
+            let config = Arc::clone(&config);
+            move || {
+                config
+                    .lock()
+                    .map(|config| config.save_images)
+                    .unwrap_or(true)
+            }
+        }),
+        accept: Box::new(move |content, record, new_offer| {
+            let changed = match &content {
+                ClipboardContent::Text(text) => monitor.observe(text),
+                ClipboardContent::Image(png) => monitor.observe_png(png) || new_offer,
+            };
+            if changed && record {
+                let config = config
+                    .lock()
+                    .map(|config| config.clone())
+                    .unwrap_or_default();
+                record_clipboard(&database, &config, &history_revision, &content);
+            }
         }),
     };
     crate::focus_capture::start(app, Duration::from_millis(poll_interval_ms.max(250)), hooks);
@@ -2893,11 +3079,23 @@ fn picker_shared(state: &AppState) -> PickerShared {
     }
 }
 
-/// Copies from Quick Pick, telling the running app's monitor about it when there is one.
-fn picker_copy(monitor: &Option<Arc<ClipboardMonitor>>, content: &str) {
-    if set_clipboard_text(content) {
-        if let Some(monitor) = monitor {
-            monitor.update_last_content(content);
+fn copy_picker_entry(
+    window: &gtk::ApplicationWindow,
+    monitor: Option<&ClipboardMonitor>,
+    database: &Mutex<Database>,
+    entry: &ClipboardEntry,
+) {
+    if entry.content_type != "image" {
+        copy_entry(monitor, entry);
+        return;
+    }
+    let full_entry = database
+        .lock()
+        .ok()
+        .and_then(|database| database.get_entry(entry.id).ok().flatten());
+    if full_entry.is_some_and(|entry| copy_entry(monitor, &entry)) && monitor.is_none() {
+        if let Some(app) = window.application() {
+            crate::focus_capture::keep_selection_alive(&app);
         }
     }
 }
@@ -2936,12 +3134,15 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
             let database =
                 match thread::spawn(move || open_database_with_secure_key(&key_profile, false))
                     .join()
-                    .unwrap_or_else(
-                        |_| Err("The database worker stopped unexpectedly.".to_string()),
-                    ) {
+                    .unwrap_or_else(|_| {
+                        Err(tr("The database worker stopped unexpectedly.").to_string())
+                    }) {
                     Ok(database) => Arc::new(Mutex::new(database)),
                     Err(err) => {
-                        show_error_dialog(None, &format!("Failed to open yanklog database: {err}"));
+                        show_error_dialog(
+                            None,
+                            &trf("Failed to open yanklog database: {err}", &[("err", &err)]),
+                        );
                         return;
                     }
                 };
@@ -2949,12 +3150,11 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
         }
     };
     let config = Rc::new(config);
-    let entries = Rc::new(std::cell::RefCell::new(Vec::new()));
     let pinned_only = Rc::new(Cell::new(false));
 
     let window = gtk::ApplicationWindow::builder()
         .application(app)
-        .title("Quick Pick")
+        .title(tr("Quick Pick"))
         .default_width(QUICK_PICKER_WIDTH)
         .default_height(QUICK_PICKER_HEIGHT)
         .decorated(false)
@@ -2965,14 +3165,14 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
     window.set_opacity(config.keybindings.quick_pick_opacity.clamp(0.4, 1.0));
 
     let search_entry = gtk::SearchEntry::builder()
-        .placeholder_text("Search clipboard history")
+        .placeholder_text(tr("Search clipboard history"))
         .build();
     search_entry.set_hexpand(true);
-    let all_toggle = gtk::ToggleButton::with_label("All");
+    let all_toggle = gtk::ToggleButton::with_label(tr("All"));
     all_toggle.add_css_class("filter-toggle");
     all_toggle.set_focus_on_click(false);
     all_toggle.set_active(true);
-    let pinned_toggle = gtk::ToggleButton::with_label("Pinned");
+    let pinned_toggle = gtk::ToggleButton::with_label(tr("Pinned"));
     pinned_toggle.add_css_class("filter-toggle");
     pinned_toggle.set_focus_on_click(false);
     pinned_toggle.set_group(Some(&all_toggle));
@@ -2982,7 +3182,7 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
     filter_box.append(&all_toggle);
     filter_box.append(&pinned_toggle);
     let shortcut_help_button = gtk::Button::with_label("?");
-    shortcut_help_button.set_tooltip_text(Some("Quick picker shortcut setup"));
+    shortcut_help_button.set_tooltip_text(Some(tr("Quick picker shortcut setup")));
     shortcut_help_button.set_focus_on_click(false);
     shortcut_help_button.set_valign(gtk::Align::Center);
 
@@ -2990,6 +3190,16 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
     list.add_css_class("history-list");
     list.add_css_class("picker-list");
     list.set_selection_mode(gtk::SelectionMode::Single);
+    let empty = gtk::Label::new(None);
+    empty.add_css_class("empty-state");
+    empty.set_margin_top(80);
+    empty.set_margin_bottom(80);
+    list.set_placeholder(Some(&empty));
+    let entries = Rc::new(RefCell::new(QuickPickerRows {
+        empty,
+        items: Vec::new(),
+        rows: Vec::new(),
+    }));
     let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
@@ -3015,6 +3225,9 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
         .hexpand(true)
         .child(&preview_text)
         .build();
+    let preview_image = gtk::Picture::new();
+    preview_image.set_vexpand(true);
+    preview_image.set_visible(false);
     let preview_meta = gtk::Label::new(None);
     preview_meta.set_xalign(0.0);
     preview_meta.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -3026,6 +3239,7 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
     preview_pane.add_css_class("preview-pane");
     preview_pane.set_hexpand(true);
     preview_pane.append(&preview_scroller);
+    preview_pane.append(&preview_image);
     preview_pane.append(&preview_meta);
 
     {
@@ -3034,26 +3248,39 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
     }
 
     {
-        // The preview pane always shows the highlighted entry in full.
+        // Only the highlighted entry needs a preview.
         let entries = Rc::clone(&entries);
         let preview_text = preview_text.clone();
         let preview_meta = preview_meta.clone();
+        let preview_image = preview_image.clone();
+        let preview_scroller = preview_scroller.clone();
         list.connect_row_selected(move |_, row| {
             let entries = entries.borrow();
             let entry: Option<&yanklog_core::ClipboardEntry> =
-                row.and_then(|row| entries.get(row.index() as usize));
+                row.and_then(|row| entries.items.get(row.index() as usize));
+            let is_image = entry.is_some_and(|entry| entry.content_type == "image");
+            let texture = entry
+                .and_then(|entry| entry.image_thumb.clone())
+                .and_then(png_texture);
+            preview_image.set_paintable(texture.as_ref());
+            preview_image.set_visible(is_image);
+            preview_scroller.set_visible(!is_image);
             match entry {
                 Some(entry) => {
-                    let excerpt: String = entry
-                        .content
-                        .chars()
-                        .take(QUICK_PICKER_PREVIEW_CHARS)
-                        .collect();
+                    let excerpt: String = if is_image {
+                        String::new()
+                    } else {
+                        entry
+                            .content
+                            .chars()
+                            .take(QUICK_PICKER_PREVIEW_CHARS)
+                            .collect()
+                    };
                     preview_text.buffer().set_text(&excerpt);
                     preview_meta.set_text(&format!(
                         "{} · {}",
-                        yanklog_core::format_timestamp(&entry.timestamp),
-                        content_summary(&entry.content)
+                        i18n::format_timestamp(&entry.timestamp),
+                        entry_summary(entry)
                     ));
                 }
                 None => {
@@ -3129,9 +3356,10 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
         let entries = Rc::clone(&entries);
         let window = window.clone();
         let monitor = monitor.clone();
+        let database = Arc::clone(&database);
         list.connect_row_activated(move |_, row| {
-            if let Some(entry) = entries.borrow().get(row.index() as usize) {
-                picker_copy(&monitor, &entry.content);
+            if let Some(entry) = entries.borrow().items.get(row.index() as usize) {
+                copy_picker_entry(&window, monitor.as_deref(), &database, entry);
             }
             window.close();
         });
@@ -3161,12 +3389,8 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
                     .map(|index| index as usize)
                 {
                     if index < 9 {
-                        let content = entries
-                            .borrow()
-                            .get(index)
-                            .map(|entry| entry.content.clone());
-                        if let Some(content) = content {
-                            picker_copy(&monitor, &content);
+                        if let Some(entry) = entries.borrow().items.get(index) {
+                            copy_picker_entry(&window, monitor.as_deref(), &database, entry);
                             window.close();
                         }
                         return glib::Propagation::Stop;
@@ -3178,6 +3402,7 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
                         let selected = row.index();
                         let selected_id = entries
                             .borrow()
+                            .items
                             .get(selected as usize)
                             .map(|entry| entry.id);
                         if let (Some(id), Ok(database)) = (selected_id, database.lock()) {
@@ -3197,10 +3422,11 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
                         // Pinning re-sorts the list; keep the highlight on the same entry.
                         let moved_to = entries
                             .borrow()
+                            .items
                             .iter()
                             .position(|entry| Some(entry.id) == selected_id)
                             .map(|index| index as i32);
-                        let last = entries.borrow().len().saturating_sub(1) as i32;
+                        let last = entries.borrow().items.len().saturating_sub(1) as i32;
                         set_quick_picker_selection(
                             &list,
                             &scroller,
@@ -3215,6 +3441,7 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
                         let selected = row.index();
                         let selected_id = entries
                             .borrow()
+                            .items
                             .get(selected as usize)
                             .map(|entry| entry.id);
                         if let (Some(id), Ok(database)) = (selected_id, database.lock()) {
@@ -3231,7 +3458,7 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
                             &search_entry.text(),
                             pinned_only.get(),
                         );
-                        let last = entries.borrow().len().saturating_sub(1) as i32;
+                        let last = entries.borrow().items.len().saturating_sub(1) as i32;
                         set_quick_picker_selection(&list, &scroller, selected.min(last));
                     }
                     return glib::Propagation::Stop;
@@ -3239,12 +3466,12 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
 
                 // Vim-style movement needs Ctrl, so j and k can be typed in the search field.
                 if key == gtk::gdk::Key::j {
-                    let count = entries.borrow().len();
+                    let count = entries.borrow().items.len();
                     move_quick_picker_selection(&list, &scroller, count, 1);
                     return glib::Propagation::Stop;
                 }
                 if key == gtk::gdk::Key::k {
-                    let count = entries.borrow().len();
+                    let count = entries.borrow().items.len();
                     move_quick_picker_selection(&list, &scroller, count, -1);
                     return glib::Propagation::Stop;
                 }
@@ -3264,24 +3491,20 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
                     glib::Propagation::Stop
                 }
                 gtk::gdk::Key::Down => {
-                    let count = entries.borrow().len();
+                    let count = entries.borrow().items.len();
                     move_quick_picker_selection(&list, &scroller, count, 1);
                     glib::Propagation::Stop
                 }
                 gtk::gdk::Key::Up => {
-                    let count = entries.borrow().len();
+                    let count = entries.borrow().items.len();
                     move_quick_picker_selection(&list, &scroller, count, -1);
                     glib::Propagation::Stop
                 }
                 gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter => {
-                    let content = list.selected_row().and_then(|row| {
-                        entries
-                            .borrow()
-                            .get(row.index() as usize)
-                            .map(|entry| entry.content.clone())
-                    });
-                    if let Some(content) = content {
-                        picker_copy(&monitor, &content);
+                    if let Some(row) = list.selected_row() {
+                        if let Some(entry) = entries.borrow().items.get(row.index() as usize) {
+                            copy_picker_entry(&window, monitor.as_deref(), &database, entry);
+                        }
                     }
                     window.close();
                     glib::Propagation::Stop
@@ -3302,7 +3525,7 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
     body.append(&scroller);
     body.append(&preview_pane);
     let hint = gtk::Label::new(Some(
-        "Enter Copy   Ctrl+1–9 Copy directly   Ctrl+P Pin   Ctrl+Delete Remove   Tab All / Pinned   Esc Close",
+        tr("Enter Copy   Ctrl+1–9 Copy directly   Ctrl+P Pin   Ctrl+Delete Remove   Tab All / Pinned   Esc Close"),
     ));
     hint.set_xalign(0.0);
     hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -3363,15 +3586,8 @@ fn move_quick_picker_selection(
 }
 
 fn set_quick_picker_selection(list: &gtk::ListBox, scroller: &gtk::ScrolledWindow, index: i32) {
-    let mut row_index = 0;
-    while let Some(row) = list.row_at_index(row_index) {
-        row.remove_css_class("quick-selected");
-        row_index += 1;
-    }
-
-    if let Some(row) = list.row_at_index(index) {
+    if let Some(row) = list.row_at_index(index).filter(|row| row.is_visible()) {
         list.select_row(Some(&row));
-        row.add_css_class("quick-selected");
         scroll_quick_picker_row_into_view(scroller, &row);
     } else {
         list.unselect_all();
@@ -3394,56 +3610,22 @@ fn scroll_quick_picker_row_into_view(scroller: &gtk::ScrolledWindow, row: &gtk::
     }
 }
 
-fn populate_quick_picker_rows(
-    list: &gtk::ListBox,
-    database: &Mutex<Database>,
-    config: &Config,
-    entries: &Rc<std::cell::RefCell<Vec<yanklog_core::ClipboardEntry>>>,
-    query: &str,
-    pinned_only: bool,
-) {
-    let Ok(database) = database.lock() else {
-        return;
-    };
-    while let Some(child) = list.first_child() {
-        list.remove(&child);
-    }
-    let limit = config.keybindings.quick_pick_items.max(1);
-    let next_entries: Vec<yanklog_core::ClipboardEntry> = if query.trim().is_empty() {
-        database
-            .get_quick_pick_history(limit, pinned_only)
-            .unwrap_or_default()
-    } else if pinned_only {
-        database
-            .search_history(query, None)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|entry| entry.is_favorite)
-            .take(limit)
-            .collect()
-    } else {
-        database
-            .search_history(query, Some(limit))
-            .unwrap_or_default()
-    };
-    entries.replace(next_entries.clone());
+struct QuickPickerRows {
+    empty: gtk::Label,
+    items: Vec<yanklog_core::ClipboardEntry>,
+    rows: Vec<QuickPickerRow>,
+}
 
-    if next_entries.is_empty() {
-        append_empty_state(
-            list,
-            if !query.trim().is_empty() {
-                "No matching clips"
-            } else if pinned_only {
-                "No pinned clips"
-            } else {
-                "No clipboard history yet"
-            },
-            80,
-        );
-        return;
-    }
+struct QuickPickerRow {
+    row: gtk::ListBoxRow,
+    pin: gtk::Image,
+    thumbnail: gtk::Image,
+    label: gtk::Label,
+    entry_id: Option<i64>,
+}
 
-    for (index, entry) in next_entries.into_iter().enumerate() {
+impl QuickPickerRow {
+    fn new(index: usize) -> Self {
         let row = gtk::ListBoxRow::new();
         row.add_css_class("history-row");
         let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -3451,15 +3633,17 @@ fn populate_quick_picker_rows(
         row_box.set_margin_bottom(7);
         row_box.set_margin_start(10);
         row_box.set_margin_end(10);
-        if entry.is_favorite {
-            let pin_mark = gtk::Image::from_icon_name("view-pin-symbolic");
-            pin_mark.add_css_class("pin-mark");
-            row_box.append(&pin_mark);
-        }
-        let label = gtk::Label::new(Some(&truncate_preview(
-            &entry.content,
-            config.max_preview_length,
-        )));
+
+        let pin = gtk::Image::from_icon_name("view-pin-symbolic");
+        pin.add_css_class("pin-mark");
+        row_box.append(&pin);
+
+        let thumbnail = gtk::Image::new();
+        thumbnail.set_pixel_size(32);
+        thumbnail.set_visible(false);
+        row_box.append(&thumbnail);
+
+        let label = gtk::Label::new(None);
         label.set_xalign(0.0);
         label.set_hexpand(true);
         label.set_single_line_mode(true);
@@ -3472,14 +3656,89 @@ fn populate_quick_picker_rows(
             row_box.append(&shortcut);
         }
         row.set_child(Some(&row_box));
-        list.append(&row);
+        Self {
+            row,
+            pin,
+            thumbnail,
+            label,
+            entry_id: None,
+        }
     }
+}
+
+fn populate_quick_picker_rows(
+    list: &gtk::ListBox,
+    database: &Mutex<Database>,
+    config: &Config,
+    entries: &RefCell<QuickPickerRows>,
+    query: &str,
+    pinned_only: bool,
+) {
+    let limit = config
+        .keybindings
+        .quick_pick_items
+        .clamp(1, MAX_QUICK_PICK_ITEMS);
+    let searching = !query.trim().is_empty();
+    let mut next_entries = {
+        let Ok(database) = database.lock() else {
+            return;
+        };
+        if searching {
+            database.search_history(query, Some(limit))
+        } else {
+            database.get_quick_pick_history(limit, pinned_only)
+        }
+        .unwrap_or_default()
+    };
+    if searching && pinned_only {
+        // Search results are ordered with pinned entries first.
+        let pinned_count = next_entries
+            .iter()
+            .take_while(|entry| entry.is_favorite)
+            .count();
+        next_entries.truncate(pinned_count);
+    }
+
+    // Selection signals read the entries, so clear selection before updating the rows.
+    list.unselect_all();
+    let mut entries = entries.borrow_mut();
+    let QuickPickerRows { empty, items, rows } = &mut *entries;
+    for (index, entry) in next_entries.iter().enumerate() {
+        if index == rows.len() {
+            let row = QuickPickerRow::new(index);
+            list.append(&row.row);
+            rows.push(row);
+        }
+        let row = &mut rows[index];
+        if row.entry_id != Some(entry.id) {
+            row.label
+                .set_text(&entry_preview(entry, config.max_preview_length));
+            let texture = entry_thumbnail_texture(entry);
+            row.thumbnail.set_paintable(texture.as_ref());
+            row.thumbnail.set_visible(texture.is_some());
+            row.entry_id = Some(entry.id);
+        }
+        row.pin.set_visible(entry.is_favorite);
+        row.row.set_visible(true);
+    }
+    // Keep spare rows for the next search, with visible rows always at the front.
+    for row in &rows[next_entries.len()..] {
+        row.row.set_visible(false);
+    }
+    *items = next_entries;
+    empty.set_text(if searching {
+        tr("No matching clips")
+    } else if pinned_only {
+        tr("No pinned clips")
+    } else {
+        tr("No clipboard history yet")
+    });
 }
 
 fn show_preferences_window(app: &adw::Application, profile: &Profile, state: Rc<AppState>) {
     let window = adw::PreferencesWindow::new();
     window.set_application(Some(app));
-    window.set_title(Some("Settings"));
+    window.set_title(Some(tr("Settings")));
     window.set_default_size(SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT);
     window.set_search_enabled(false);
     let shared_config = Arc::clone(&state.config);
@@ -3490,7 +3749,12 @@ fn show_preferences_window(app: &adw::Application, profile: &Profile, state: Rc<
 
     let history_limit = spin_control(1.0, 100_000.0, 100.0, config.max_history_size as f64);
     let preview_length = spin_control(40.0, 2_000.0, 10.0, config.max_preview_length as f64);
-    let quick_pick_items = spin_control(1.0, 50.0, 1.0, config.keybindings.quick_pick_items as f64);
+    let quick_pick_items = spin_control(
+        1.0,
+        MAX_QUICK_PICK_ITEMS as f64,
+        1.0,
+        config.keybindings.quick_pick_items as f64,
+    );
     let quick_pick_opacity = spin_control(
         0.4,
         1.0,
@@ -3498,8 +3762,14 @@ fn show_preferences_window(app: &adw::Application, profile: &Profile, state: Rc<
         config.keybindings.quick_pick_opacity.clamp(0.4, 1.0),
     );
     quick_pick_opacity.set_digits(2);
-    let theme_mode = gtk::DropDown::from_strings(&["System", "Light", "Dark"]);
+    let theme_mode = gtk::DropDown::from_strings(&[tr("System"), tr("Light"), tr("Dark")]);
     theme_mode.set_selected(theme_index(config.theme));
+    let language = gtk::DropDown::from_strings(&[tr("System"), "English", "Tiếng Việt"]);
+    language.set_selected(match config.language.as_str() {
+        "en" => 1,
+        "vi" => 2,
+        _ => 0,
+    });
     let retention_days = spin_control(0.0, 3650.0, 1.0, config.retention.max_age_days as f64);
     let min_text_length = spin_control(0.0, 10_000.0, 1.0, config.privacy.min_text_length as f64);
     let max_text_length = spin_control(
@@ -3510,92 +3780,107 @@ fn show_preferences_window(app: &adw::Application, profile: &Profile, state: Rc<
     );
     let ignored_patterns = gtk::Entry::new();
     ignored_patterns.set_text(&config.ignored_patterns_text());
-    ignored_patterns.set_placeholder_text(Some("bank, private, scratch"));
+    ignored_patterns.set_placeholder_text(Some(tr("bank, private, scratch")));
+    let save_images = gtk::Switch::new();
+    save_images.set_active(config.save_images);
     let ignore_secret_like = gtk::Switch::new();
     ignore_secret_like.set_active(config.privacy.ignore_secret_like);
     let ignore_one_time_codes = gtk::Switch::new();
     ignore_one_time_codes.set_active(config.privacy.ignore_one_time_codes);
     let launch_at_startup = gtk::Switch::new();
     launch_at_startup.set_active(config.launch_at_startup);
-    let shortcut_help_button = gtk::Button::with_label("Shortcut setup");
+    let shortcut_help_button = gtk::Button::with_label(tr("Shortcut setup"));
 
-    let general_page = preference_page("General", "preferences-system-symbolic");
-    let startup_group = preference_group("Startup");
-    startup_group.set_description(Some("Changes on every tab save automatically."));
+    let general_page = preference_page(tr("General"), "preferences-system-symbolic");
+    let startup_group = preference_group(tr("Startup"));
+    startup_group.set_description(Some(tr("Changes on every tab save automatically.")));
     startup_group.add(&preference_row(
-        &format!("Start {} at login", profile.display_name()),
-        Some("Starts quietly in the tray when you sign in."),
+        &trf(
+            "Start {name} at login",
+            &[("name", &profile.display_name())],
+        ),
+        Some(tr("Starts quietly in the tray when you sign in.")),
         &launch_at_startup,
     ));
-    let appearance_group = preference_group("Appearance");
-    appearance_group.add(&preference_row("Theme", None, &theme_mode));
-    let history_group = preference_group("History");
+    let appearance_group = preference_group(tr("Appearance"));
+    appearance_group.add(&preference_row(tr("Theme"), None, &theme_mode));
+    appearance_group.add(&preference_row(
+        tr("Language"),
+        Some(tr("Restart yanklog to apply the language change.")),
+        &language,
+    ));
+    let history_group = preference_group(tr("History"));
     history_group.add(&preference_row(
-        "History limit",
-        Some("Older unpinned items are removed first."),
+        tr("History limit"),
+        Some(tr("Older unpinned items are removed first.")),
         &history_limit,
     ));
     history_group.add(&preference_row(
-        "Preview length",
-        Some("Characters kept for each row."),
+        tr("Preview length"),
+        Some(tr("Characters kept for each row.")),
         &preview_length,
     ));
     history_group.add(&preference_row(
-        "Keep history",
-        Some("Days to keep unpinned items. 0 keeps them forever."),
+        tr("Keep history"),
+        Some(tr("Days to keep unpinned items. 0 keeps them forever.")),
         &retention_days,
+    ));
+    history_group.add(&preference_row(
+        tr("Save images"),
+        Some(tr("Save clipboard images up to 10 MiB as PNG.")),
+        &save_images,
     ));
     general_page.add(&startup_group);
     general_page.add(&appearance_group);
     general_page.add(&history_group);
 
-    let quick_pick_page = preference_page("Quick Pick", "edit-find-symbolic");
-    let shortcut_group = preference_group("Keyboard shortcut");
+    let quick_pick_page = preference_page(tr("Quick Pick"), "edit-find-symbolic");
+    let shortcut_group = preference_group(tr("Keyboard shortcut"));
     shortcut_group.set_description(Some(
-        "Bind this command in your desktop keyboard settings. Shortcut registration is handled by the desktop environment, so GNOME, KDE, Xfce and others expose it in different places.",
+        tr("Bind this command in your desktop keyboard settings. Shortcut registration is handled by the desktop environment, so GNOME, KDE, Xfce and others expose it in different places."),
     ));
     shortcut_group.add(&preference_row(
-        "Command",
+        tr("Command"),
         Some(glib::markup_escape_text(&quick_picker_command_text()).as_str()),
         &shortcut_help_button,
     ));
-    let picker_group = preference_group("Window");
+    let picker_group = preference_group(tr("Window"));
     picker_group.add(&preference_row(
-        "Visible items",
-        Some("Pinned clips take at most half the list."),
+        tr("Visible items"),
+        Some(&trf("1–{MAX_QUICK_PICK_ITEMS} clips. With enough recent clips, pins take up to half of unfiltered history.", &[("MAX_QUICK_PICK_ITEMS", &MAX_QUICK_PICK_ITEMS)])),
         &quick_pick_items,
     ));
-    picker_group.add(&preference_row("Opacity", None, &quick_pick_opacity));
+    picker_group.add(&preference_row(tr("Opacity"), None, &quick_pick_opacity));
     quick_pick_page.add(&shortcut_group);
     quick_pick_page.add(&picker_group);
 
-    let privacy_page = preference_page("Privacy", "channel-secure-symbolic");
-    let never_group = preference_group("Never record");
+    let privacy_page = preference_page(tr("Privacy"), "channel-secure-symbolic");
+    let never_group = preference_group(tr("Never record"));
     never_group.add(&preference_row(
-        "Secret-like values",
-        Some("Passwords, API keys and private tokens."),
+        tr("Secret-like values"),
+        Some(tr("Passwords, API keys and private tokens.")),
         &ignore_secret_like,
     ));
     never_group.add(&preference_row(
-        "One-time codes",
-        Some("Short numeric verification codes."),
+        tr("One-time codes"),
+        Some(tr("Short numeric verification codes.")),
         &ignore_one_time_codes,
     ));
-    let rules_group = preference_group("Text rules");
+    let rules_group = preference_group(tr("Text rules"));
     rules_group.add(&preference_row(
-        "Minimum length",
-        Some("Characters."),
+        tr("Minimum length"),
+        Some(tr("Characters.")),
         &min_text_length,
     ));
     rules_group.add(&preference_row(
-        "Maximum length",
-        Some("Characters. 0 means no limit."),
+        tr("Maximum length"),
+        Some(tr("Characters. 0 means no limit.")),
         &max_text_length,
     ));
-    let ignored_group = preference_group("Ignored words");
-    ignored_group.set_description(Some(
+    let ignored_group = preference_group(tr("Ignored words"));
+    ignored_group.set_description(Some(tr(
         "Separate words with commas. Anything you copy that contains one of them is skipped.",
-    ));
+    )));
     ignored_group.add(&ignored_patterns);
     privacy_page.add(&never_group);
     privacy_page.add(&rules_group);
@@ -3607,7 +3892,7 @@ fn show_preferences_window(app: &adw::Application, profile: &Profile, state: Rc<
         let window = window.downgrade();
         preferences_status.connect_label_notify(move |label| {
             let text = label.text();
-            if text.is_empty() || text.as_str() == "Saved automatically" {
+            if text.is_empty() || text.as_str() == tr("Saved automatically") {
                 return;
             }
             if let Some(window) = window.upgrade() {
@@ -3622,34 +3907,34 @@ fn show_preferences_window(app: &adw::Application, profile: &Profile, state: Rc<
         Rc::clone(&state),
     );
 
-    let about_page = preference_page("About", "help-about-symbolic");
-    let about_group = preference_group("About");
-    about_group.set_description(Some(
+    let about_page = preference_page(tr("About"), "help-about-symbolic");
+    let about_group = preference_group(tr("About"));
+    about_group.set_description(Some(tr(
         "yanklog keeps clipboard content on this device and does not transmit your history.",
-    ));
+    )));
     about_group.add(&preference_row(
-        "Version",
+        tr("Version"),
         None,
         &gtk::Label::new(Some(APP_VERSION)),
     ));
     about_group.add(&preference_row(
-        "Distribution",
+        tr("Distribution"),
         None,
         &gtk::Label::new(Some(if is_flatpak_build() {
             "Flatpak"
         } else {
-            "Linux direct install / AppImage"
+            tr("Linux direct install / AppImage")
         })),
     ));
     about_group.add(&preference_row(
-        "License",
+        tr("License"),
         None,
         &gtk::Label::new(Some("MIT")),
     ));
-    let links_group = preference_group("Links");
-    links_group.add(&link_row("Website", WEBSITE_URL));
-    links_group.add(&link_row("Source code", SOURCE_URL));
-    links_group.add(&link_row("Report a problem", ISSUES_URL));
+    let links_group = preference_group(tr("Links"));
+    links_group.add(&link_row(tr("Website"), WEBSITE_URL));
+    links_group.add(&link_row(tr("Source code"), SOURCE_URL));
+    links_group.add(&link_row(tr("Report a problem"), ISSUES_URL));
     about_page.add(&about_group);
     about_page.add(&links_group);
 
@@ -3670,10 +3955,12 @@ fn show_preferences_window(app: &adw::Application, profile: &Profile, state: Rc<
         quick_pick_items,
         quick_pick_opacity,
         theme_mode,
+        language,
         retention_days,
         min_text_length,
         max_text_length,
         ignored_patterns,
+        save_images,
         ignore_secret_like,
         ignore_one_time_codes,
         launch_at_startup,
@@ -3738,10 +4025,12 @@ struct SettingsControls {
     quick_pick_items: gtk::SpinButton,
     quick_pick_opacity: gtk::SpinButton,
     theme_mode: gtk::DropDown,
+    language: gtk::DropDown,
     retention_days: gtk::SpinButton,
     min_text_length: gtk::SpinButton,
     max_text_length: gtk::SpinButton,
     ignored_patterns: gtk::Entry,
+    save_images: gtk::Switch,
     ignore_secret_like: gtk::Switch,
     ignore_one_time_codes: gtk::Switch,
     launch_at_startup: gtk::Switch,
@@ -3771,10 +4060,12 @@ fn connect_auto_save_controls(
     connect_save!(controls.quick_pick_items, connect_value_changed);
     connect_save!(controls.quick_pick_opacity, connect_value_changed);
     connect_save!(controls.theme_mode, connect_selected_notify);
+    connect_save!(controls.language, connect_selected_notify);
     connect_save!(controls.retention_days, connect_value_changed);
     connect_save!(controls.min_text_length, connect_value_changed);
     connect_save!(controls.max_text_length, connect_value_changed);
     connect_save!(controls.ignored_patterns, connect_changed);
+    connect_save!(controls.save_images, connect_active_notify);
     connect_save!(controls.ignore_secret_like, connect_active_notify);
     connect_save!(controls.ignore_one_time_codes, connect_active_notify);
     connect_save!(controls.launch_at_startup, connect_active_notify);
@@ -3793,9 +4084,16 @@ fn save_preferences(
     next.keybindings.quick_pick_items = controls.quick_pick_items.value().round() as usize;
     next.keybindings.quick_pick_opacity = controls.quick_pick_opacity.value().clamp(0.4, 1.0);
     next.theme = theme_from_index(controls.theme_mode.selected());
+    next.language = match controls.language.selected() {
+        1 => "en",
+        2 => "vi",
+        _ => "system",
+    }
+    .to_string();
     next.retention.max_age_days = controls.retention_days.value().round() as u32;
     next.privacy.min_text_length = controls.min_text_length.value().round() as usize;
     next.privacy.max_text_length = controls.max_text_length.value().round() as usize;
+    next.save_images = controls.save_images.is_active();
     next.privacy.ignore_secret_like = controls.ignore_secret_like.is_active();
     next.privacy.ignore_one_time_codes = controls.ignore_one_time_codes.is_active();
     next.launch_at_startup = controls.launch_at_startup.is_active();
@@ -3817,7 +4115,7 @@ fn save_preferences(
                     launch_at_startup.set_active(previous.launch_at_startup);
                     show_status(
                         &status_label,
-                        "Start at login was not enabled by the desktop portal.",
+                        tr("Start at login was not enabled by the desktop portal."),
                     );
                 }
                 Err(error) => {
@@ -3851,9 +4149,12 @@ fn save_preferences_result(
                 *config = next.clone();
             }
             apply_theme(&next);
-            show_status(status_label, "Saved automatically");
+            show_status(status_label, tr("Saved automatically"));
         }
-        Err(error) => show_status(status_label, &format!("Could not save settings: {error}")),
+        Err(error) => show_status(
+            status_label,
+            &trf("Could not save settings: {error}", &[("error", &error)]),
+        ),
     }
 }
 
@@ -3916,21 +4217,21 @@ fn storage_page(
     let database_path_text = database_path.to_string_lossy().to_string();
 
     let key_storage = if profile.data_dir().join("secret.key").exists() {
-        "Protected local file (Secret Service unavailable)"
+        tr("Protected local file (Secret Service unavailable)")
     } else {
-        "Linux Secret Service"
+        tr("Linux Secret Service")
     };
-    let copy_button = gtk::Button::with_label("Copy Path");
-    let reveal_button = gtk::Button::with_label("Reveal in Files");
-    let export_button = gtk::Button::with_label("Export Backup");
-    let import_button = gtk::Button::with_label("Restore Backup");
+    let copy_button = gtk::Button::with_label(tr("Copy Path"));
+    let reveal_button = gtk::Button::with_label(tr("Reveal in Files"));
+    let export_button = gtk::Button::with_label(tr("Export Backup"));
+    let import_button = gtk::Button::with_label(tr("Restore Backup"));
 
     {
         let database_path_text = database_path_text.clone();
         let status_label = status_label.clone();
         copy_button.connect_clicked(move |_| {
             let _ = set_clipboard_text(&database_path_text);
-            show_status(&status_label, "Database path copied");
+            show_status(&status_label, tr("Database path copied"));
         });
     }
 
@@ -3944,7 +4245,7 @@ fn storage_page(
             let _ = std::process::Command::new("xdg-open")
                 .arg(reveal_path)
                 .spawn();
-            show_status(&status_label, "Opening database location");
+            show_status(&status_label, tr("Opening database location"));
         });
     }
 
@@ -3955,11 +4256,11 @@ fn storage_page(
         let status_label = status_label.clone();
         export_button.connect_clicked(move |_| {
             let chooser = gtk::FileChooserNative::new(
-                Some("Export encrypted yanklog backup"),
+                Some(tr("Export encrypted yanklog backup")),
                 Some(&parent),
                 gtk::FileChooserAction::Save,
-                Some("Export"),
-                Some("Cancel"),
+                Some(tr("Export")),
+                Some(tr("Cancel")),
             );
             let _ = chooser.set_current_name("yanklog-backup.yanklog");
             let parent = parent.clone();
@@ -3990,14 +4291,14 @@ fn storage_page(
         let status_label = status_label.clone();
         import_button.connect_clicked(move |_| {
             let chooser = gtk::FileChooserNative::new(
-                Some("Restore encrypted yanklog backup"),
+                Some(tr("Restore encrypted yanklog backup")),
                 Some(&parent),
                 gtk::FileChooserAction::Open,
-                Some("Restore"),
-                Some("Cancel"),
+                Some(tr("Restore")),
+                Some(tr("Cancel")),
             );
             let filter = gtk::FileFilter::new();
-            filter.set_name(Some("yanklog backups"));
+            filter.set_name(Some(tr("yanklog backups")));
             filter.add_pattern("*.yanklog");
             chooser.set_filter(&filter);
             let parent = parent.clone();
@@ -4021,9 +4322,9 @@ fn storage_page(
         });
     }
 
-    let history_group = preference_group("Encrypted history");
+    let history_group = preference_group(tr("Encrypted history"));
     let database_row = preference_row(
-        "Database",
+        tr("Database"),
         Some(glib::markup_escape_text(&database_path_text).as_str()),
         &copy_button,
     );
@@ -4031,21 +4332,21 @@ fn storage_page(
     database_row.add_suffix(&reveal_button);
     history_group.add(&database_row);
     history_group.add(&preference_row(
-        "Database key",
+        tr("Database key"),
         None,
         &gtk::Label::new(Some(key_storage)),
     ));
 
-    let backup_group = preference_group("Portable backup");
+    let backup_group = preference_group(tr("Portable backup"));
     backup_group.set_description(Some(
-        "Clipboard history is stored locally. Backups use password-based XChaCha20-Poly1305 encryption.",
+        tr("Clipboard history is stored locally. Backups use password-based XChaCha20-Poly1305 encryption."),
     ));
-    let backup_row = preference_row("Encrypted backup", None, &export_button);
+    let backup_row = preference_row(tr("Encrypted backup"), None, &export_button);
     import_button.set_valign(gtk::Align::Center);
     backup_row.add_suffix(&import_button);
     backup_group.add(&backup_row);
 
-    let page = preference_page("Storage", "drive-harddisk-symbolic");
+    let page = preference_page(tr("Storage"), "drive-harddisk-symbolic");
     page.add(&history_group);
     page.add(&backup_group);
     page
@@ -4059,28 +4360,28 @@ fn show_export_backup_dialog(
     status_label: &gtk::Label,
 ) {
     let dialog = gtk::Window::builder()
-        .title("Encrypt backup")
+        .title(tr("Encrypt backup"))
         .modal(true)
         .transient_for(parent)
         .default_width(460)
         .build();
-    let title = gtk::Label::new(Some("Protect your backup"));
+    let title = gtk::Label::new(Some(tr("Protect your backup")));
     title.set_xalign(0.0);
     title.add_css_class("dialog-title");
-    let scope = gtk::DropDown::from_strings(&["All history", "Pinned only"]);
+    let scope = gtk::DropDown::from_strings(&[tr("All history"), tr("Pinned only")]);
     let password = gtk::PasswordEntry::new();
-    password.set_placeholder_text(Some("Password (at least 8 characters)"));
+    password.set_placeholder_text(Some(tr("Password (at least 8 characters)")));
     password.set_show_peek_icon(true);
     let confirmation = gtk::PasswordEntry::new();
-    confirmation.set_placeholder_text(Some("Confirm password"));
+    confirmation.set_placeholder_text(Some(tr("Confirm password")));
     confirmation.set_show_peek_icon(true);
-    let include_settings = gtk::CheckButton::with_label("Include settings");
+    let include_settings = gtk::CheckButton::with_label(tr("Include settings"));
     include_settings.set_active(true);
     let dialog_status = gtk::Label::new(None);
     dialog_status.set_xalign(0.0);
     dialog_status.add_css_class("status-toast");
-    let cancel = gtk::Button::with_label("Cancel");
-    let export = gtk::Button::with_label("Export Encrypted Backup");
+    let cancel = gtk::Button::with_label(tr("Cancel"));
+    let export = gtk::Button::with_label(tr("Export Encrypted Backup"));
     export.add_css_class("suggested-action");
 
     {
@@ -4099,20 +4400,23 @@ fn show_export_backup_dialog(
         export.connect_clicked(move |_| {
             let password_text = password.text().to_string();
             if password_text != confirmation.text() {
-                show_status(&dialog_status, "Passwords do not match");
+                show_status(&dialog_status, tr("Passwords do not match"));
                 return;
             }
             let mut entries = state
                 .database
                 .lock()
                 .ok()
-                .and_then(|database| database.get_history(None).ok())
+                .and_then(|database| database.get_history_for_backup().ok())
                 .unwrap_or_default();
             if scope.selected() == 1 {
                 entries.retain(|entry| entry.is_favorite);
             }
             if entries.is_empty() {
-                show_status(&dialog_status, "There are no items in this backup scope");
+                show_status(
+                    &dialog_status,
+                    tr("There are no items in this backup scope"),
+                );
                 return;
             }
             let count = entries.len();
@@ -4121,10 +4425,16 @@ fn show_export_backup_dialog(
                 .then(|| Config::load(&profile).unwrap_or_default());
             match yanklog_core::backup::write_encrypted(&path, &password_text, entries, settings) {
                 Ok(()) => {
-                    show_status(&status_label, &format!("Exported {count} encrypted items"));
+                    show_status(
+                        &status_label,
+                        &trf("Exported {count} encrypted items", &[("count", &count)]),
+                    );
                     dialog.close();
                 }
-                Err(error) => show_status(&dialog_status, &error),
+                Err(error) => show_status(
+                    &dialog_status,
+                    &i18n::backup_error(&error, "Could not export backup: {error}"),
+                ),
             }
         });
     }
@@ -4157,27 +4467,27 @@ fn show_import_backup_dialog(
     status_label: &gtk::Label,
 ) {
     let dialog = gtk::Window::builder()
-        .title("Restore backup")
+        .title(tr("Restore backup"))
         .modal(true)
         .transient_for(parent)
         .default_width(460)
         .build();
-    let title = gtk::Label::new(Some("Restore encrypted backup"));
+    let title = gtk::Label::new(Some(tr("Restore encrypted backup")));
     title.set_xalign(0.0);
     title.add_css_class("dialog-title");
     let note = settings_note(
-        "Existing matching items are updated; other history remains untouched. Pinned state and timestamps are preserved.",
+        tr("Existing matching items are updated; other history remains untouched. Pinned state and timestamps are preserved."),
     );
     let password = gtk::PasswordEntry::new();
-    password.set_placeholder_text(Some("Backup password"));
+    password.set_placeholder_text(Some(tr("Backup password")));
     password.set_show_peek_icon(true);
-    let include_settings = gtk::CheckButton::with_label("Restore included settings");
+    let include_settings = gtk::CheckButton::with_label(tr("Restore included settings"));
     include_settings.set_active(true);
     let dialog_status = gtk::Label::new(None);
     dialog_status.set_xalign(0.0);
     dialog_status.add_css_class("status-toast");
-    let cancel = gtk::Button::with_label("Cancel");
-    let restore = gtk::Button::with_label("Restore Backup");
+    let cancel = gtk::Button::with_label(tr("Cancel"));
+    let restore = gtk::Button::with_label(tr("Restore Backup"));
     restore.add_css_class("suggested-action");
 
     {
@@ -4195,7 +4505,10 @@ fn show_import_backup_dialog(
             let backup = match yanklog_core::backup::read_encrypted(&path, &password.text()) {
                 Ok(backup) => backup,
                 Err(error) => {
-                    show_status(&dialog_status, &error);
+                    show_status(
+                        &dialog_status,
+                        &i18n::backup_error(&error, "Could not restore backup: {error}"),
+                    );
                     return;
                 }
             };
@@ -4211,7 +4524,7 @@ fn show_import_backup_dialog(
                 })
                 .unwrap_or(false);
             if !restored {
-                show_status(&dialog_status, "Could not restore every backup item");
+                show_status(&dialog_status, tr("Could not restore every backup item"));
                 return;
             }
             if include_settings.is_active() {
@@ -4219,7 +4532,10 @@ fn show_import_backup_dialog(
                     if let Err(error) = config.save_linux_app(&profile) {
                         show_status(
                             &dialog_status,
-                            &format!("Items restored, but settings failed: {error}"),
+                            &trf(
+                                "Items restored, but settings failed: {error}",
+                                &[("error", &error)],
+                            ),
                         );
                         return;
                     }
@@ -4231,7 +4547,10 @@ fn show_import_backup_dialog(
             }
             state.page_offset.set(0);
             refresh_with_current_query(&state);
-            show_status(&status_label, &format!("Restored {count} encrypted items"));
+            show_status(
+                &status_label,
+                &trf("Restored {count} encrypted items", &[("count", &count)]),
+            );
             dialog.close();
         });
     }
@@ -4341,45 +4660,45 @@ fn shell_quote_for_display(value: &str) -> String {
 fn show_quick_picker_shortcut_help(app: &adw::Application) {
     let window = gtk::ApplicationWindow::builder()
         .application(app)
-        .title("Quick picker shortcut")
+        .title(tr("Quick picker shortcut"))
         .default_width(600)
         .default_height(520)
         .decorated(true)
         .build();
 
-    let title = gtk::Label::new(Some("Quick picker shortcut"));
+    let title = gtk::Label::new(Some(tr("Quick picker shortcut")));
     title.set_xalign(0.0);
     title.add_css_class("app-title");
 
     let shortcut_command = quick_picker_command_text();
     let intro = settings_note(
-        "yanklog exposes the quick picker as a command. Bind this exact command in your Linux desktop keyboard settings:",
+        tr("yanklog exposes the quick picker as a command. Bind this exact command in your Linux desktop keyboard settings:"),
     );
-    let command = info_row("Command", &shortcut_command);
+    let command = info_row(tr("Command"), &shortcut_command);
     let path_note = settings_note(
-        "If a shortcut works in Terminal but not from the desktop, use the full path above. Desktop shortcuts often run with a smaller PATH than your shell.",
+        tr("If a shortcut works in Terminal but not from the desktop, use the full path above. Desktop shortcuts often run with a smaller PATH than your shell."),
     );
 
     let instructions = [
         (
             "GNOME",
-            "Settings > Keyboard > View and Customize Shortcuts > Custom Shortcuts > Add. Use the command above and choose your preferred shortcut.",
+            tr("Settings > Keyboard > View and Customize Shortcuts > Custom Shortcuts > Add. Use the command above and choose your preferred shortcut."),
         ),
         (
             "KDE Plasma",
-            "System Settings > Keyboard > Shortcuts > Add Command. Enter the command above, then assign the shortcut.",
+            tr("System Settings > Keyboard > Shortcuts > Add Command. Enter the command above, then assign the shortcut."),
         ),
         (
             "Xfce",
-            "Settings > Keyboard > Application Shortcuts > Add. Enter the command above, then press the shortcut.",
+            tr("Settings > Keyboard > Application Shortcuts > Add. Enter the command above, then press the shortcut."),
         ),
         (
             "Cinnamon",
-            "System Settings > Keyboard > Shortcuts > Custom Shortcuts > Add custom shortcut. Enter the command above and assign a binding.",
+            tr("System Settings > Keyboard > Shortcuts > Custom Shortcuts > Add custom shortcut. Enter the command above and assign a binding."),
         ),
         (
             "LXQt",
-            "Preferences > LXQt settings > Shortcut Keys > Add. Set the command above and choose the shortcut.",
+            tr("Preferences > LXQt settings > Shortcut Keys > Add. Set the command above and choose the shortcut."),
         ),
     ];
 
@@ -4396,17 +4715,17 @@ fn show_quick_picker_shortcut_help(app: &adw::Application) {
     status_label.set_xalign(0.0);
     status_label.add_css_class("status-toast");
 
-    let copy_button = gtk::Button::with_label("Copy Command");
+    let copy_button = gtk::Button::with_label(tr("Copy Command"));
     {
         let shortcut_command = shortcut_command.clone();
         let status_label = status_label.clone();
         copy_button.connect_clicked(move |_| {
             let _ = set_clipboard_text(&shortcut_command);
-            show_status(&status_label, "Shortcut command copied");
+            show_status(&status_label, tr("Shortcut command copied"));
         });
     }
 
-    let close_button = gtk::Button::with_label("Close");
+    let close_button = gtk::Button::with_label(tr("Close"));
     {
         let window = window.clone();
         close_button.connect_clicked(move |_| window.close());
@@ -4466,7 +4785,7 @@ fn show_error_dialog(parent: Option<&gtk::Window>, message: &str) {
     let label = gtk::Label::new(Some(message));
     label.set_wrap(true);
     label.set_xalign(0.0);
-    let ok_button = gtk::Button::with_label("OK");
+    let ok_button = gtk::Button::with_label(tr("OK"));
     ok_button.add_css_class("suggested-action");
 
     {
