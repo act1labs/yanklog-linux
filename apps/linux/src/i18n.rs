@@ -140,7 +140,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Preview", "Xem trước"),
     ("Preview length", "Độ dài bản xem trước"),
     ("Previous", "Trước"),
-    ("Privacy", "Quyền riêng tư"),
+    ("Privacy", "Riêng tư"),
     ("Private clipboard history", "Lịch sử bảng nhớ tạm riêng tư"),
     ("Protect your backup", "Bảo vệ bản sao lưu"),
     ("Protected local file (Secret Service unavailable)", "Tệp cục bộ được bảo vệ (không thể truy cập Secret Service)"),

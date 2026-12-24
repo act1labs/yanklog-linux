@@ -30,10 +30,13 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const WEBSITE_URL: &str = "https://yanklog.com";
 const SOURCE_URL: &str = "https://github.com/act1labs/yanklog-linux";
 const ISSUES_URL: &str = "https://github.com/act1labs/yanklog-linux/issues";
-// Wide enough for the five tabs to sit in the header bar, tall enough for the
-// longest tab to show without scrolling.
-const SETTINGS_WINDOW_WIDTH: i32 = 780;
+// Wide enough for the five tabs to sit in the header bar: PreferencesWindow moves them
+// to a bottom bar below 110pt per tab, which is 733px at the default text size. Tall
+// enough for the longest tab to show without scrolling.
+const SETTINGS_WINDOW_WIDTH: i32 = 744;
 const SETTINGS_WINDOW_HEIGHT: i32 = 560;
+/// Width of the settings column, so it fills the window with a modest margin.
+const SETTINGS_CONTENT_WIDTH: i32 = 680;
 const QUICK_PICKER_WIDTH: i32 = 620;
 const QUICK_PICKER_HEIGHT: i32 = 460;
 const QUICK_PICKER_LIST_WIDTH: i32 = 262;
@@ -61,6 +64,9 @@ fn picker_app_id() -> &'static str {
         "com.yanklog.app.picker"
     }
 }
+
+/// Widget name that tells the main window apart from the app's other windows.
+const MAIN_WINDOW_NAME: &str = "yanklog-main-window";
 
 const YANKLOG_CSS: &str = r#"
 @define-color yanklog_green #1F7A3D;
@@ -120,6 +126,14 @@ headerbar button:hover {
   background: @card_bg_color;
 }
 
+/* libadwaita draws the round background of minimize, maximize and close on the icon
+   inside the button. A background on the button too would show as a second shape. */
+headerbar windowcontrols button,
+headerbar windowcontrols button:hover,
+headerbar windowcontrols button:active {
+  background: transparent;
+}
+
 /* Settings tabs. The global button and headerbar rules above would flatten the
    view switcher, so the selected tab is drawn here in the accent colour. */
 viewswitcher button,
@@ -160,6 +174,11 @@ headerbar viewswitcher button:checked:hover {
   background: alpha(@success_color, 0.16);
   color: @success_color;
   font-weight: 700;
+}
+
+/* Tighter tabs, so longer labels fit in the header without being cut off. */
+headerbar viewswitcher button > stack > box.wide {
+  padding: 2px 4px;
 }
 
 entry {
@@ -456,7 +475,12 @@ pub fn run() {
     application.connect_activate(move |app| {
         install_css();
         apply_theme(&Config::load(&profile()).unwrap_or_default());
-        if let Some(window) = app.windows().first() {
+        // The main window may be hidden behind another one, such as Settings.
+        let windows = app.windows();
+        let main_window = windows
+            .iter()
+            .find(|window| window.widget_name() == MAIN_WINDOW_NAME);
+        if let Some(window) = main_window.or(windows.first()) {
             window.present();
             return;
         }
@@ -645,6 +669,7 @@ fn build_main_window(app: &adw::Application, database: Database, present_window:
         .default_width(780)
         .default_height(720)
         .build();
+    window.set_widget_name(MAIN_WINDOW_NAME);
 
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
@@ -3735,8 +3760,48 @@ fn populate_quick_picker_rows(
     });
 }
 
+/// The first widget of type `T` at or below `widget`.
+fn find_descendant<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<T> {
+    if let Some(found) = widget.downcast_ref::<T>() {
+        return Some(found.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = find_descendant(&widget) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+/// Leaves only the close button in the window's header, on the side the desktop puts it.
+/// Minimize and maximize would take the room the Settings tabs need.
+fn show_only_close_button(window: &adw::PreferencesWindow) {
+    let Some(header) = find_descendant::<adw::HeaderBar>(window.upcast_ref()) else {
+        return;
+    };
+    let close_on_left = gtk::Settings::default()
+        .and_then(|settings| settings.gtk_decoration_layout())
+        .is_some_and(|layout| layout.split(':').next().unwrap_or("").contains("close"));
+    header.set_decoration_layout(Some(if close_on_left { "close:" } else { ":close" }));
+}
+
 fn show_preferences_window(app: &adw::Application, profile: &Profile, state: Rc<AppState>) {
+    if let Some(window) = app
+        .windows()
+        .into_iter()
+        .find(|window| window.is::<adw::PreferencesWindow>())
+    {
+        window.present();
+        return;
+    }
+
     let window = adw::PreferencesWindow::new();
+    // PreferencesWindow is modal by default, which blocks input to the main window,
+    // its close button included.
+    window.set_modal(false);
+    show_only_close_button(&window);
     window.set_application(Some(app));
     window.set_title(Some(tr("Settings")));
     window.set_default_size(SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT);
@@ -3974,6 +4039,10 @@ fn preference_page(title: &str, icon_name: &str) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::new();
     page.set_title(title);
     page.set_icon_name(Some(icon_name));
+    if let Some(clamp) = find_descendant::<adw::Clamp>(page.upcast_ref()) {
+        clamp.set_maximum_size(SETTINGS_CONTENT_WIDTH);
+        clamp.set_tightening_threshold(SETTINGS_CONTENT_WIDTH);
+    }
     page
 }
 
