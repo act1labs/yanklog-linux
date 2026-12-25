@@ -72,6 +72,10 @@
       <image>https://raw.githubusercontent.com/act1labs/yanklog-linux/master/packaging/flatpak/screenshots/settings.png</image>
       <caption>Choose what is recorded and how long it is kept</caption>
     </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/act1labs/yanklog-linux/master/packaging/flatpak/screenshots/profiles.png</image>
+      <caption>Keep separate histories with profiles</caption>
+    </screenshot>
   </screenshots>
   <releases>
     <release version="2.7.0" date="2026-12-25">
