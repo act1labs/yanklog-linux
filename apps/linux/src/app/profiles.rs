@@ -2,37 +2,142 @@
 
 use super::*;
 use yanklog_core::{
-    HistoryProfileError, HistoryProfiles, RecordingRules, DEFAULT_HISTORY_PROFILE_ID,
+    HistoryProfileError, HistoryProfiles, ProfileLook, RecordingRules, DEFAULT_HISTORY_PROFILE_ID,
     MAX_HISTORY_PROFILE_NAME_CHARS,
 };
+
+/// `(id, icon name, label)`. Every icon is in Adwaita, which GTK falls back to.
+const ICONS: &[(&str, &str, &str)] = &[
+    ("person", "avatar-default-symbolic", "Person"),
+    ("home", "user-home-symbolic", "Home"),
+    ("document", "x-office-document-symbolic", "Document"),
+    ("terminal", "utilities-terminal-symbolic", "Terminal"),
+    ("book", "accessories-dictionary-symbolic", "Book"),
+    (
+        "calculator",
+        "accessories-calculator-symbolic",
+        "Calculator",
+    ),
+    ("calendar", "x-office-calendar-symbolic", "Calendar"),
+    ("web", "web-browser-symbolic", "Web"),
+    ("camera", "camera-photo-symbolic", "Camera"),
+    ("music", "audio-headphones-symbolic", "Music"),
+    ("people", "system-users-symbolic", "People"),
+    ("design", "applications-graphics-symbolic", "Design"),
+    ("star", "starred-symbolic", "Star"),
+    ("heart", "emote-love-symbolic", "Heart"),
+    ("games", "input-gaming-symbolic", "Games"),
+    ("food", "emoji-food-symbolic", "Food"),
+    ("travel", "airplane-mode-symbolic", "Travel"),
+    ("lock", "system-lock-screen-symbolic", "Lock"),
+];
+
+/// `(id, label, color)`.
+const COLORS: &[(&str, &str, &str)] = &[
+    ("blue", "Blue", "#3584e4"),
+    ("teal", "Teal", "#2190a4"),
+    ("green", "Green", "#3a944a"),
+    ("yellow", "Yellow", "#c88800"),
+    ("orange", "Orange", "#ed5b00"),
+    ("red", "Red", "#e62d42"),
+    ("pink", "Pink", "#d56199"),
+    ("purple", "Purple", "#b05fd0"),
+];
+
+fn icon_name(look: &ProfileLook) -> &'static str {
+    ICONS
+        .iter()
+        .find(|(id, ..)| Some(*id) == look.icon.as_deref())
+        .unwrap_or(&ICONS[0])
+        .1
+}
+
+fn color_id(look: &ProfileLook) -> Option<&'static str> {
+    COLORS
+        .iter()
+        .map(|(id, ..)| *id)
+        .find(|id| Some(*id) == look.color.as_deref())
+}
+
+/// A class for each color, and the active profile's one for the parts that follow it.
+fn color_css(active: &ProfileLook) -> String {
+    let mut css = String::new();
+    for (id, _, color) in COLORS {
+        css += &format!(".profile-color-{id} {{ color: {color}; }}\n");
+        if Some(*id) == color_id(active) {
+            // Text needs more contrast: darker on light themes, lighter on dark ones.
+            css += &format!(
+                "@define-color profile_color {color};\n\
+                 @define-color profile_text_color mix({color}, @window_fg_color, 0.3);\n"
+            );
+        }
+    }
+    css
+}
+
+/// Colors the app's windows after the active profile.
+pub(super) fn show_profile_color(list: &ProfileList) {
+    thread_local! {
+        static PROVIDER: gtk::CssProvider = {
+            let provider = gtk::CssProvider::new();
+            if let Some(display) = gtk::gdk::Display::default() {
+                // Above the app's stylesheet, whose defaults this replaces.
+                gtk::style_context_add_provider_for_display(
+                    &display,
+                    &provider,
+                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+                );
+            }
+            provider
+        };
+    }
+    PROVIDER.with(|provider| provider.load_from_data(&color_css(&list.active_item().look)));
+}
+
+fn show_look(image: &gtk::Image, look: &ProfileLook) {
+    image.set_icon_name(Some(icon_name(look)));
+    for (id, ..) in COLORS {
+        image.remove_css_class(&format!("profile-color-{id}"));
+    }
+    if let Some(color) = color_id(look) {
+        image.add_css_class(&format!("profile-color-{color}"));
+    }
+}
+
+/// A profile as the interface shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ProfileItem {
+    pub(super) id: String,
+    pub(super) name: String,
+    look: ProfileLook,
+}
 
 /// The profiles as the interface shows them, the default one first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ProfileList {
     pub(super) active: String,
-    /// `(id, name)` of each profile.
-    pub(super) items: Vec<(String, String)>,
+    pub(super) items: Vec<ProfileItem>,
 }
 
 impl ProfileList {
     pub(super) fn load() -> Self {
         let profiles = HistoryProfiles::load(&profile()).unwrap_or_default();
-        let default = (
-            DEFAULT_HISTORY_PROFILE_ID.to_string(),
-            profiles
+        let default = ProfileItem {
+            id: DEFAULT_HISTORY_PROFILE_ID.to_string(),
+            name: profiles
                 .default_name()
                 .unwrap_or_else(|| tr("Default"))
                 .to_string(),
-        );
+            look: profiles.default_look().clone(),
+        };
         Self {
             active: profiles.active_id().to_string(),
             items: std::iter::once(default)
-                .chain(
-                    profiles
-                        .added()
-                        .iter()
-                        .map(|added| (added.id.clone(), added.name.clone())),
-                )
+                .chain(profiles.added().iter().map(|added| ProfileItem {
+                    id: added.id.clone(),
+                    name: added.name.clone(),
+                    look: added.look.clone(),
+                }))
                 .collect(),
         }
     }
@@ -40,21 +145,21 @@ impl ProfileList {
     pub(super) fn active_index(&self) -> usize {
         self.items
             .iter()
-            .position(|(id, _)| *id == self.active)
+            .position(|item| item.id == self.active)
             .unwrap_or(0)
     }
 
-    fn active_name(&self) -> &str {
-        &self.items[self.active_index()].1
+    fn active_item(&self) -> &ProfileItem {
+        &self.items[self.active_index()]
     }
 
     /// The active profile's name, when there is another one to tell it apart from.
     pub(super) fn distinct_name(&self) -> Option<&str> {
-        (self.items.len() > 1).then(|| self.active_name())
+        (self.items.len() > 1).then(|| self.active_item().name.as_str())
     }
 }
 
-/// Doubles underscores, which menus otherwise take as access key markers.
+/// Doubles underscores, which the tray menu otherwise takes as access key markers.
 pub(super) fn menu_label(name: &str) -> String {
     name.replace('_', "__")
 }
@@ -63,8 +168,9 @@ pub(super) fn menu_label(name: &str) -> String {
 #[derive(Clone)]
 pub(super) struct ProfileSwitcher {
     pub(super) button: gtk::MenuButton,
+    icon: gtk::Image,
     label: gtk::Label,
-    menu: gtk::gio::Menu,
+    menu: gtk::Popover,
     action: gtk::gio::SimpleAction,
     /// Shared with the tray, which lives on another thread.
     pub(super) list: Arc<Mutex<ProfileList>>,
@@ -76,16 +182,29 @@ impl ProfileSwitcher {
         let list = ProfileList::load();
         let label = gtk::Label::new(None);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        label.set_max_width_chars(22);
-        let menu = gtk::gio::Menu::new();
+        label.set_max_width_chars(18);
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let icon = gtk::Image::new();
+        content.append(&icon);
+        content.append(&label);
+        let menu = gtk::Popover::new();
         let button = gtk::MenuButton::builder()
-            .child(&label)
+            .child(&content)
             .always_show_arrow(true)
-            .tooltip_text(tr("Switch profile"))
-            .menu_model(&menu)
+            .popover(&menu)
             .build();
+        // The tooltip would cover the open menu.
+        menu.connect_visible_notify({
+            let button = button.downgrade();
+            move |menu| {
+                if let Some(button) = button.upgrade() {
+                    button.set_has_tooltip(!menu.is_visible());
+                }
+            }
+        });
         let switcher = Self {
             button,
+            icon,
             label,
             menu,
             action: gtk::gio::SimpleAction::new_stateful(
@@ -162,22 +281,72 @@ impl ProfileSwitcher {
 
     fn show_list(&self) {
         let list = self.current();
-        self.label
-            .set_text(&trf("Profile: {name}", &[("name", &list.active_name())]));
+        let active = list.active_item();
+        show_profile_color(&list);
+        show_look(&self.icon, &active.look);
+        self.label.set_text(&active.name);
+        // The icon stands for the word, so spell it out on hover and for screen readers.
+        let description = trf("Profile: {name}", &[("name", &active.name)]);
+        self.button.set_tooltip_text(Some(&description));
+        self.button
+            .update_property(&[gtk::accessible::Property::Label(&description)]);
         self.action.set_state(&list.active.to_variant());
 
-        let profiles = gtk::gio::Menu::new();
-        for (id, name) in &list.items {
-            let item = gtk::gio::MenuItem::new(Some(&menu_label(name)), None);
-            item.set_action_and_target_value(Some("app.switch-profile"), Some(&id.to_variant()));
-            profiles.append_item(&item);
+        // Menu models cannot show an icon next to a choice, so build the rows here.
+        let rows = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        for item in &list.items {
+            let row = self.menu_row(&item.name, "app.switch-profile", Some(item));
+            if item.id == list.active {
+                let check = gtk::Image::from_icon_name("object-select-symbolic");
+                if let Some(content) = row.child().and_downcast::<gtk::Box>() {
+                    content.append(&check);
+                }
+                row.update_state(&[gtk::accessible::State::Selected(Some(true))]);
+            }
+            rows.append(&row);
         }
-        let manage = gtk::gio::Menu::new();
-        manage.append(Some(tr("New profile…")), Some("app.new-profile"));
-        manage.append(Some(tr("Manage profiles…")), Some("app.manage-profiles"));
-        self.menu.remove_all();
-        self.menu.append_section(None, &profiles);
-        self.menu.append_section(None, &manage);
+        rows.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        rows.append(&self.menu_row(tr("New profile…"), "app.new-profile", None));
+        rows.append(&self.menu_row(tr("Manage profiles…"), "app.manage-profiles", None));
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .propagate_natural_width(true)
+            .max_content_height(420)
+            .child(&rows)
+            .build();
+        self.menu.set_child(Some(&scroll));
+    }
+
+    fn menu_row(&self, text: &str, action: &str, item: Option<&ProfileItem>) -> gtk::Button {
+        let label = gtk::Label::new(Some(text));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_max_width_chars(MAX_HISTORY_PROFILE_NAME_CHARS as i32);
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        if let Some(item) = item {
+            let icon = gtk::Image::new();
+            show_look(&icon, &item.look);
+            content.append(&icon);
+        }
+        content.append(&label);
+        let row = gtk::Button::builder().child(&content).build();
+        row.add_css_class("profile-menu-row");
+        row.update_property(&[gtk::accessible::Property::Label(text)]);
+        let target = item.map(|item| item.id.to_variant());
+        let action = action.to_string();
+        let menu = self.menu.downgrade();
+        row.connect_clicked(move |row| {
+            if let Some(menu) = menu.upgrade() {
+                menu.popdown();
+            }
+            // Running the action may rebuild this menu, which has to close first.
+            if let Err(error) = row.activate_action(&action, target.as_ref()) {
+                eprintln!("Could not run {action}: {error}");
+            }
+        });
+        row
     }
 }
 
@@ -243,7 +412,7 @@ fn show_profile(state: &AppState, id: &str, database: Database) -> Result<(), St
         &state.status_label,
         &trf(
             "Switched to {name}",
-            &[("name", &state.profiles.current().active_name())],
+            &[("name", &state.profiles.current().active_item().name)],
         ),
     );
     Ok(())
@@ -288,8 +457,8 @@ impl ProfileRows {
             group.remove(&row);
         }
         let list = self.state.profiles.current();
-        for (id, name) in &list.items {
-            self.add(&group, self.profile_row(id, name, *id == list.active));
+        for item in &list.items {
+            self.add(&group, self.profile_row(item, item.id == list.active));
         }
 
         let create = gtk::Button::with_label(tr("New profile…"));
@@ -310,9 +479,7 @@ impl ProfileRows {
             &group,
             preference_row(
                 tr("Add a profile"),
-                Some(tr(
-                    "It starts empty, with the active profile's recording rules.",
-                )),
+                Some(tr("It starts with an empty history.")),
                 &create,
             ),
         );
@@ -323,19 +490,22 @@ impl ProfileRows {
         self.shown.borrow_mut().push(row.downgrade());
     }
 
-    fn profile_row(&self, id: &str, name: &str, active: bool) -> adw::ActionRow {
-        let rename = gtk::Button::with_label(tr("Rename"));
-        rename.connect_clicked({
+    fn profile_row(&self, item: &ProfileItem, active: bool) -> adw::ActionRow {
+        let ProfileItem { id, name, look } = item;
+        let edit = gtk::Button::with_label(tr("Edit…"));
+        edit.connect_clicked({
             let rows = self.clone();
-            let id = id.to_string();
-            let name = name.to_string();
-            move |_| rows.rename(&id, &name)
+            let item = item.clone();
+            move |_| rows.edit(&item)
         });
         let row = preference_row(
             &glib::markup_escape_text(name),
             active.then(|| tr("Active")),
-            &rename,
+            &edit,
         );
+        let icon = gtk::Image::new();
+        show_look(&icon, look);
+        row.add_prefix(&icon);
         if id != DEFAULT_HISTORY_PROFILE_ID {
             let delete = gtk::Button::with_label(tr("Delete…"));
             delete.set_valign(gtk::Align::Center);
@@ -355,26 +525,24 @@ impl ProfileRows {
         row
     }
 
-    fn rename(&self, id: &str, name: &str) {
+    fn edit(&self, item: &ProfileItem) {
         let Some(parent) = self.parent.upgrade() else {
             return;
         };
         let rows = self.clone();
-        let id = id.to_string();
-        show_name_dialog(
-            &parent,
-            tr("Rename profile"),
-            tr("Rename"),
-            name,
-            move |name| {
-                HistoryProfiles::rename(&profile(), &id, name)
-                    .map_err(|error| error_text(&error))?;
-                rows.state.profiles.reload();
-                rows.show();
-                show_status(&rows.status_label, tr("Profile renamed"));
-                Ok(())
-            },
-        );
+        let ProfileItem { id, name, look } = item.clone();
+        let form = ProfileForm::new(&name, &look);
+        show_profile_form(&parent, tr("Edit profile"), tr("Save"), form, move |form| {
+            // Saving an unchanged "Default" would keep it from following the language.
+            let text = form.name.text();
+            let new_name = (text != name).then_some(text.as_str());
+            HistoryProfiles::edit(&profile(), &id, new_name, form.look())
+                .map_err(|error| error_text(&error))?;
+            rows.state.profiles.reload();
+            rows.show();
+            show_status(&rows.status_label, tr("Profile updated"));
+            Ok(())
+        });
     }
 
     fn confirm_delete(&self, id: &str, name: &str) {
@@ -424,42 +592,155 @@ fn show_new_profile_dialog(
     state: Rc<AppState>,
     on_created: impl Fn(&str) + 'static,
 ) {
-    show_name_dialog(parent, tr("New profile"), tr("Create"), "", move |name| {
-        let rules = RecordingRules::from(&HistoryProfiles::load_config(&profile()));
-        let id =
-            HistoryProfiles::create(&profile(), name, rules).map_err(|error| error_text(&error))?;
+    let form = ProfileForm::new("", &ProfileLook::default());
+    let rules =
+        gtk::DropDown::from_strings(&[tr("Same as the active profile"), tr("Standard settings")]);
+    form.add(tr("Recording rules"), &rules);
+    form.content.append(&settings_note(tr(
+        "What to save, for how long and what to ignore. You can change them later in Settings.",
+    )));
+    show_profile_form(parent, tr("New profile"), tr("Create"), form, move |form| {
+        let config = if rules.selected() == 0 {
+            HistoryProfiles::load_config(&profile())
+        } else {
+            Config::default()
+        };
+        let rules = RecordingRules::from(&config);
+        let id = HistoryProfiles::create(&profile(), &form.name.text(), form.look(), rules)
+            .map_err(|error| error_text(&error))?;
         state.profiles.reload();
         on_created(&id);
         Ok(())
     });
 }
 
-/// Asks for a profile name. Stays open and shows the error if `on_submit` fails.
-fn show_name_dialog(
+/// The fields for a profile's name and look.
+struct ProfileForm {
+    content: gtk::Box,
+    name: gtk::Entry,
+    icons: Vec<gtk::ToggleButton>,
+    /// "No color" comes first, then one for each of [`COLORS`].
+    colors: Vec<gtk::ToggleButton>,
+}
+
+impl ProfileForm {
+    fn new(name: &str, look: &ProfileLook) -> Self {
+        let entry = gtk::Entry::new();
+        entry.set_text(name);
+        entry.set_placeholder_text(Some(tr("Profile name")));
+        entry.set_activates_default(true);
+
+        let shown_icon = icon_name(look);
+        let icons = choices(ICONS.iter().map(|(_, icon, label)| {
+            let image = gtk::Image::from_icon_name(icon);
+            (image, tr(label), *icon == shown_icon)
+        }));
+        let shown_color = color_id(look);
+        let none = gtk::Image::from_icon_name("action-unavailable-symbolic");
+        let colors = choices(
+            std::iter::once((none, tr("No color"), shown_color.is_none())).chain(
+                COLORS.iter().map(|(id, label, _)| {
+                    let swatch = gtk::Image::from_icon_name("media-record-symbolic");
+                    swatch.add_css_class(&format!("profile-color-{id}"));
+                    (swatch, tr(label), Some(*id) == shown_color)
+                }),
+            ),
+        );
+
+        let form = Self {
+            content: gtk::Box::new(gtk::Orientation::Vertical, 6),
+            name: entry,
+            icons,
+            colors,
+        };
+        form.content.append(&form.name);
+        form.add(tr("Icon"), &choice_grid(&form.icons));
+        form.add(tr("Color"), &choice_grid(&form.colors));
+        form
+    }
+
+    fn add(&self, title: &str, field: &(impl IsA<gtk::Widget> + IsA<gtk::Accessible>)) {
+        let label = gtk::Label::new(Some(title));
+        label.set_xalign(0.0);
+        label.set_margin_top(6);
+        label.add_css_class("section-title");
+        self.content.append(&label);
+        self.content.append(field);
+        field.update_relation(&[gtk::accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
+    }
+
+    fn look(&self) -> ProfileLook {
+        let chosen =
+            |buttons: &[gtk::ToggleButton]| buttons.iter().position(|button| button.is_active());
+        ProfileLook {
+            // The first of each is what a profile without a look shows.
+            icon: chosen(&self.icons)
+                .filter(|index| *index > 0)
+                .map(|index| ICONS[index].0.to_string()),
+            color: chosen(&self.colors)
+                .filter(|index| *index > 0)
+                .map(|index| COLORS[index - 1].0.to_string()),
+        }
+    }
+}
+
+/// Toggle buttons of which one is always chosen, from `(image, label, chosen)`.
+fn choices(
+    options: impl Iterator<Item = (gtk::Image, &'static str, bool)>,
+) -> Vec<gtk::ToggleButton> {
+    let mut buttons: Vec<gtk::ToggleButton> = Vec::new();
+    for (image, label, chosen) in options {
+        let button = gtk::ToggleButton::builder().child(&image).build();
+        button.add_css_class("profile-choice");
+        button.set_tooltip_text(Some(label));
+        button.update_property(&[gtk::accessible::Property::Label(label)]);
+        button.set_group(buttons.first());
+        button.set_active(chosen);
+        buttons.push(button);
+    }
+    buttons
+}
+
+/// Rows of nine, which both the icons and the colors fill.
+fn choice_grid(buttons: &[gtk::ToggleButton]) -> gtk::Grid {
+    const COLUMNS: usize = 9;
+    let grid = gtk::Grid::new();
+    grid.set_row_spacing(4);
+    grid.set_column_spacing(4);
+    for (index, button) in buttons.iter().enumerate() {
+        grid.attach(
+            button,
+            (index % COLUMNS) as i32,
+            (index / COLUMNS) as i32,
+            1,
+            1,
+        );
+    }
+    grid
+}
+
+/// Shows a profile form. Stays open and shows the error if `on_submit` fails.
+fn show_profile_form(
     parent: &gtk::Window,
     title: &str,
     confirm_label: &str,
-    name: &str,
-    on_submit: impl Fn(&str) -> Result<(), String> + 'static,
+    form: ProfileForm,
+    on_submit: impl Fn(&ProfileForm) -> Result<(), String> + 'static,
 ) {
-    let entry = gtk::Entry::new();
-    entry.set_text(name);
-    entry.set_placeholder_text(Some(tr("Profile name")));
-    entry.set_activates_default(true);
     let confirm = gtk::Button::with_label(confirm_label);
     confirm.add_css_class("suggested-action");
-    let (dialog, status) = profile_dialog(parent, title, &entry, &confirm);
+    let (dialog, status) = profile_dialog(parent, title, &form.content, &confirm);
     dialog.set_default_widget(Some(&confirm));
+    let name = form.name.clone();
     confirm.connect_clicked({
         let dialog = dialog.clone();
-        let entry = entry.clone();
-        move |_| match on_submit(&entry.text()) {
+        move |_| match on_submit(&form) {
             Ok(()) => dialog.close(),
             Err(error) => show_status(&status, &error),
         }
     });
     dialog.present();
-    entry.grab_focus();
+    name.grab_focus();
 }
 
 /// A small dialog with a cancel button, returned with the label that shows its errors.
@@ -564,4 +845,44 @@ pub(super) fn open_active_profile(
             &[("name", &name), ("error", &error)],
         )),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_looks_fall_back_to_the_usual_one() {
+        let look = |icon: &str, color: &str| ProfileLook {
+            icon: Some(icon.to_string()),
+            color: Some(color.to_string()),
+        };
+        assert_eq!(icon_name(&look("home", "red")), "user-home-symbolic");
+        assert_eq!(color_id(&look("home", "red")), Some("red"));
+        for unknown in [look("newer", "newer"), ProfileLook::default()] {
+            assert_eq!(icon_name(&unknown), ICONS[0].1);
+            assert_eq!(color_id(&unknown), None);
+        }
+    }
+
+    #[test]
+    fn every_look_has_a_translation() {
+        let labels = ICONS.iter().map(|icon| icon.2);
+        for label in labels.chain(COLORS.iter().map(|color| color.1)) {
+            assert!(i18n::has_translation(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn only_a_chosen_color_replaces_the_usual_green() {
+        let css = |color: Option<&str>| {
+            color_css(&ProfileLook {
+                icon: None,
+                color: color.map(str::to_string),
+            })
+        };
+        assert!(css(Some("red")).contains("profile_color #e62d42;"));
+        assert!(!css(None).contains("@define-color"));
+        assert!(!css(Some("newer")).contains("@define-color"));
+    }
 }

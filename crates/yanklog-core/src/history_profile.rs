@@ -68,10 +68,28 @@ impl RecordingRules {
     }
 }
 
+/// How a profile is told apart at a glance. The app decides which icons and colors
+/// exist, and shows its usual ones for a value it does not know.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileLook {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+impl ProfileLook {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryProfile {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "ProfileLook::is_default")]
+    pub look: ProfileLook,
     pub rules: RecordingRules,
 }
 
@@ -81,6 +99,8 @@ pub struct HistoryProfiles {
     active: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_name: Option<String>,
+    #[serde(default, skip_serializing_if = "ProfileLook::is_default")]
+    default_look: ProfileLook,
     #[serde(default, rename = "profile")]
     added: Vec<HistoryProfile>,
 }
@@ -143,6 +163,10 @@ impl HistoryProfiles {
         self.default_name.as_deref()
     }
 
+    pub fn default_look(&self) -> &ProfileLook {
+        &self.default_look
+    }
+
     /// Every profile except the default one, in the order they were added.
     pub fn added(&self) -> &[HistoryProfile] {
         &self.added
@@ -169,6 +193,7 @@ impl HistoryProfiles {
     pub fn create(
         profile: &Profile,
         name: &str,
+        look: ProfileLook,
         rules: RecordingRules,
     ) -> Result<String, HistoryProfileError> {
         let mut profiles = Self::load(profile)?;
@@ -179,24 +204,37 @@ impl HistoryProfiles {
         profiles.added.push(HistoryProfile {
             id: id.clone(),
             name,
+            look,
             rules,
         });
         profiles.save(profile)?;
         Ok(id)
     }
 
-    pub fn rename(profile: &Profile, id: &str, name: &str) -> Result<(), HistoryProfileError> {
+    /// Changes a profile's look, and its name if one is given.
+    pub fn edit(
+        profile: &Profile,
+        id: &str,
+        name: Option<&str>,
+        look: ProfileLook,
+    ) -> Result<(), HistoryProfileError> {
         let mut profiles = Self::load(profile)?;
-        let name = profiles.checked_name(name, Some(id))?;
+        let name = name
+            .map(|name| profiles.checked_name(name, Some(id)))
+            .transpose()?;
         if id == DEFAULT_HISTORY_PROFILE_ID {
-            profiles.default_name = Some(name);
+            profiles.default_name = name.or(profiles.default_name);
+            profiles.default_look = look;
         } else {
-            profiles
+            let added = profiles
                 .added
                 .iter_mut()
                 .find(|added| added.id == id)
-                .ok_or(HistoryProfileError::NotFound)?
-                .name = name;
+                .ok_or(HistoryProfileError::NotFound)?;
+            if let Some(name) = name {
+                added.name = name;
+            }
+            added.look = look;
         }
         profiles.save(profile)
     }
@@ -339,7 +377,8 @@ mod tests {
 
         fn create(&self, name: &str) -> String {
             let config = HistoryProfiles::load_config(&self.profile);
-            HistoryProfiles::create(&self.profile, name, (&config).into()).unwrap()
+            HistoryProfiles::create(&self.profile, name, Default::default(), (&config).into())
+                .unwrap()
         }
     }
 
@@ -452,7 +491,9 @@ mod tests {
         let home = TestHome::new();
         let work = home.create("  Client\n work ");
         assert_eq!(home.load().added()[0].name, "Client work");
-        let rename = |id: &str, name: &str| HistoryProfiles::rename(&home.profile, id, name);
+        let rename = |id: &str, name: &str| {
+            HistoryProfiles::edit(&home.profile, id, Some(name), Default::default())
+        };
         assert!(matches!(
             rename(&work, " "),
             Err(HistoryProfileError::EmptyName)
@@ -476,6 +517,34 @@ mod tests {
     }
 
     #[test]
+    fn looks_are_kept_and_optional() {
+        let home = TestHome::new();
+        let look = |icon: &str, color: &str| ProfileLook {
+            icon: Some(icon.to_string()),
+            color: Some(color.to_string()),
+        };
+        let work = home.create("Work");
+        // Lists saved before profiles had looks have no trace of them.
+        let saved = fs::read_to_string(HistoryProfiles::path(&home.profile)).unwrap();
+        assert!(!saved.contains("look"));
+        assert_eq!(home.load().added()[0].look, ProfileLook::default());
+
+        let edit = |id: &str, look| HistoryProfiles::edit(&home.profile, id, None, look).unwrap();
+        edit(&work, look("terminal", "blue"));
+        edit(DEFAULT_HISTORY_PROFILE_ID, look("home", "green"));
+        HistoryProfiles::set_active(&home.profile, &work).unwrap();
+        let config = HistoryProfiles::load_config(&home.profile);
+        HistoryProfiles::save_config(&home.profile, &config).unwrap();
+
+        let profiles = home.load();
+        assert_eq!(profiles.added()[0].look, look("terminal", "blue"));
+        assert_eq!(profiles.added()[0].name, "Work");
+        assert_eq!(profiles.default_look(), &look("home", "green"));
+        assert_eq!(profiles.default_name(), None);
+        assert_eq!(profiles.active_id(), work);
+    }
+
+    #[test]
     fn a_damaged_list_is_never_overwritten() {
         let home = TestHome::new();
         let path = HistoryProfiles::path(&home.profile);
@@ -488,7 +557,13 @@ mod tests {
             assert!(HistoryProfiles::load(&home.profile).is_err());
             let config = HistoryProfiles::load_config(&home.profile);
             assert!(HistoryProfiles::save_config(&home.profile, &config).is_err());
-            assert!(HistoryProfiles::create(&home.profile, "Work", (&config).into()).is_err());
+            assert!(HistoryProfiles::create(
+                &home.profile,
+                "Work",
+                Default::default(),
+                (&config).into()
+            )
+            .is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
         }
     }

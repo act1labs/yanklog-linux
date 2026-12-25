@@ -26,7 +26,8 @@ use crate::logic::{
     truncate_preview, PauseState, SecretHint,
 };
 use profiles::{
-    menu_label, open_active_profile, profiles_group, switch_profile, ProfileList, ProfileSwitcher,
+    menu_label, open_active_profile, profiles_group, show_profile_color, switch_profile,
+    ProfileList, ProfileSwitcher,
 };
 
 const DIRECT_APP_ID: &str = "com.yanklog.app";
@@ -90,6 +91,11 @@ const STORAGE_PAGE_NAME: &str = "storage";
 
 const YANKLOG_CSS: &str = r#"
 @define-color yanklog_green #1F7A3D;
+
+/* The selected Settings tab and the status pill. The active profile's color replaces
+   these, see `show_profile_color`. */
+@define-color profile_color @success_color;
+@define-color profile_text_color @success_color;
 
 /* Use yanklog's green for switches and focus rings too, not the desktop's accent.
    libadwaita 1.6 and later read the variables, older versions the named colours. */
@@ -198,7 +204,7 @@ headerbar windowcontrols button:active {
 }
 
 /* Settings tabs. The global button and headerbar rules above would flatten the
-   view switcher, so the selected tab is drawn here in the accent colour. */
+   view switcher, so the selected tab is drawn here in the profile's colour. */
 viewswitcher button,
 viewswitcher button:hover,
 viewswitcher button:active,
@@ -234,8 +240,8 @@ viewswitcher button:checked,
 viewswitcher button:checked:hover,
 headerbar viewswitcher button:checked,
 headerbar viewswitcher button:checked:hover {
-  background: alpha(@success_color, 0.16);
-  color: @success_color;
+  background: alpha(@profile_color, 0.16);
+  color: @profile_text_color;
   font-weight: 700;
 }
 
@@ -310,8 +316,8 @@ window.quick-picker-window {
 .status-pill {
   padding: 3px 10px;
   border-radius: 999px;
-  color: @success_color;
-  background: alpha(@success_color, 0.14);
+  color: @profile_text_color;
+  background: alpha(@profile_color, 0.14);
   font-size: 12px;
   font-weight: 600;
 }
@@ -486,6 +492,22 @@ button.filter-toggle:checked {
 .settings-note {
   color: alpha(@window_fg_color, 0.68);
   font-size: 12px;
+}
+
+button.profile-menu-row {
+  border: 0;
+  background: transparent;
+  font-weight: 400;
+}
+
+button.profile-menu-row:hover,
+button.profile-menu-row:focus {
+  background: alpha(@window_fg_color, 0.08);
+}
+
+button.profile-choice:checked {
+  background: alpha(@success_color, 0.16);
+  border-color: @success_color;
 }
 
 .status-toast {
@@ -776,8 +798,10 @@ fn build_main_window(
     // Closing the window keeps yanklog running, so quitting must not depend on a tray.
     header.pack_end(&main_menu_button(app));
     let profile_switcher = ProfileSwitcher::new();
-    let settings_button = gtk::Button::with_label(tr("Settings"));
-    let pause_button = gtk::Button::with_label(tr("Pause"));
+    let settings_button = gtk::Button::from_icon_name("emblem-system-symbolic");
+    settings_button.set_tooltip_text(Some(tr("Settings")));
+    settings_button.update_property(&[gtk::accessible::Property::Label(tr("Settings"))]);
+    let pause_button = gtk::Button::new();
     let pause_options_button = gtk::MenuButton::new();
     pause_options_button.set_icon_name("pan-down-symbolic");
     pause_options_button.set_tooltip_text(Some(tr("Timed pause options")));
@@ -1514,7 +1538,18 @@ fn update_pause_ui(
     monitoring_label: &gtk::Label,
 ) {
     let paused = pause_state.is_paused();
-    pause_button.set_label(if paused { tr("Resume") } else { tr("Pause") });
+    // The icon is what a click does, as in the macOS app.
+    let (icon, action) = if paused {
+        ("media-playback-start-symbolic", tr("Resume Monitoring"))
+    } else {
+        ("media-playback-pause-symbolic", tr("Pause Monitoring"))
+    };
+    // This runs every second; changing the tooltip each time would keep hiding it.
+    if pause_button.icon_name().as_deref() != Some(icon) {
+        pause_button.set_icon_name(icon);
+        pause_button.set_tooltip_text(Some(action));
+        pause_button.update_property(&[gtk::accessible::Property::Label(action)]);
+    }
     monitoring_label.set_text(&pause_state.monitoring_label());
     if paused {
         monitoring_label.add_css_class("paused");
@@ -2080,7 +2115,11 @@ impl ksni::Tray for YanklogTray {
         let profiles = self.profiles.lock().ok().map(|list| list.clone());
         if let Some(profiles) = profiles.filter(|profiles| profiles.items.len() > 1) {
             let selected = profiles.active_index();
-            let (ids, names): (Vec<_>, Vec<_>) = profiles.items.into_iter().unzip();
+            let (ids, names): (Vec<_>, Vec<_>) = profiles
+                .items
+                .into_iter()
+                .map(|item| (item.id, item.name))
+                .unzip();
             items.push(
                 SubMenu {
                     label: tr("Profile").into(),
@@ -3743,7 +3782,9 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
     header_row.add_css_class("picker-header");
     header_row.append(&search_entry);
     header_row.append(&filter_box);
-    if let Some(name) = ProfileList::load().distinct_name() {
+    let profiles = ProfileList::load();
+    show_profile_color(&profiles);
+    if let Some(name) = profiles.distinct_name() {
         let profile_label = gtk::Label::new(Some(name));
         profile_label.set_tooltip_text(Some(tr("Active profile")));
         profile_label.set_ellipsize(gtk::pango::EllipsizeMode::End);

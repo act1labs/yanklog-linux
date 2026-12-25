@@ -18,7 +18,7 @@ pub use config::{
 };
 pub use database::{ClipboardEntry, Database};
 pub use history_profile::{
-    HistoryProfile, HistoryProfileError, HistoryProfiles, RecordingRules,
+    HistoryProfile, HistoryProfileError, HistoryProfiles, ProfileLook, RecordingRules,
     DEFAULT_HISTORY_PROFILE_ID, MAX_HISTORY_PROFILE_NAME_CHARS,
 };
 pub use profile::{Platform, Profile};
