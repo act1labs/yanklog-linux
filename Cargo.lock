@@ -3481,7 +3481,7 @@ dependencies = [
 
 [[package]]
 name = "yanklog-linux-native"
-version = "2.6.0"
+version = "2.7.0"
 dependencies = [
  "ashpd",
  "async-io",

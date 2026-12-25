@@ -74,6 +74,17 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="2.7.0" date="2026-12-25">
+      <description>
+        <p>Profiles keep separate clipboard histories, for example for work and home.</p>
+        <ul>
+          <li>Each profile has its own encryption key, recording rules, icon and color.</li>
+          <li>Switch profiles from the main window or the tray, and manage them in Settings.</li>
+          <li>The main window can be closed while Settings is open.</li>
+          <li>Settings controls look consistent, and Pause and Settings are now icon buttons.</li>
+        </ul>
+      </description>
+    </release>
     <release version="2.6.0" date="2026-12-13">
       <description>
         <p>Clipboard history now supports images, including backup and restore. This release also adds Vietnamese translations and a larger Quick Pick limit.</p>
