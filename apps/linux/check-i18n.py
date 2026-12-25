@@ -15,7 +15,7 @@ UI_CALLS = {
 }
 TRANSLATION_CALLS = {"tr", "trf", "i18n::backup_error"}
 # Brand/license names, endonyms, punctuation, and layout of localized values.
-LITERALS = {"yanklog", "MIT", "Flatpak", "English", "Tiếng Việt",
+LITERALS = {"yanklog", "MIT", "Flatpak", "Snap", "English", "Tiếng Việt",
             "?", "", "Ctrl+{}", "{} · {}", "{} · {}{}"}
 TOKENS = re.compile(
     r'//[^\n]*|/\*.*?\*/|r\#".*?"\#|"(?:[^"\\]|\\.)*"'

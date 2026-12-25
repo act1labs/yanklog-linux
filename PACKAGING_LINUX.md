@@ -270,6 +270,65 @@ and uploads to R2 with appropriate cache headers:
 - `refs/` — 1 minute cache (branch refs)
 - `summary` / `summary.sig` — no-cache (always fresh, uploaded last for atomicity)
 
+## Snap Store
+
+`snap/snapcraft.yaml` builds a strictly confined snap for `amd64` and `arm64`, using the
+`gnome` extension on `core24` and the app's `snap` Cargo feature. The version comes from
+`apps/linux/Cargo.toml`.
+
+Build it on Ubuntu, then install the result (`--dangerous` because it is not signed by
+the store):
+
+```sh
+sudo snap install snapcraft --classic
+snapcraft pack
+sudo snap install --dangerous ./yanklog_<version>_<arch>.snap
+```
+
+The `Build Snap` workflow builds both architectures and keeps them as artifacts. It never
+publishes.
+
+### Confinement
+
+- **Clipboard**: the `wayland` and `x11` plugs connect automatically. The app uses X11
+  (Xwayland on Wayland desktops) or the compositor's data-control protocol, and falls
+  back to reading through GTK, as in the Flatpak.
+- **Database key**: kept through the Secret portal, which the `desktop` plug covers. The
+  snap does not ask for `password-manager-service`, which the store does not connect
+  automatically because it exposes every saved password.
+- **Tray icon**: covered by `desktop` and `desktop-legacy`. The icon registers under the
+  connection's unique name, because the names `ksni` uses are only partly allowed.
+- **Start at login**: the app writes `com.yanklog.app.autostart.desktop` to
+  `$SNAP_USER_DATA/.config/autostart`, and snapd starts the app whose `autostart` key
+  names that file. The two names must stay the same.
+- **Single instance**: the `dbus-yanklog` slot lets GTK own `com.yanklog.YankLog`. The
+  store reviews this by hand once.
+- **Data**: settings and history live in `~/snap/yanklog/common`, which all revisions
+  share, so a refresh does not copy them and a revert does not lose clips.
+- **Network**: none. The app's own updater is off; `snap refresh` updates it.
+
+A snap cannot read the history of an AppImage or Flatpak install. Users move it with
+Export Backup and Restore Backup.
+
+### First Release
+
+These steps need the publisher's own account:
+
+1. Create an Ubuntu One account, then a Snap Store account at
+   <https://snapcraft.io/account>, and accept the developer terms.
+2. Run `snapcraft login`, then `snapcraft register yanklog`.
+3. Upload both architectures without publishing them:
+   `snapcraft upload yanklog_<version>_<arch>.snap`.
+4. The upload stops at a manual review of the `dbus-yanklog` slot. If it does not clear
+   by itself, ask for it in the store requests category on <https://forum.snapcraft.io>:
+   GTK needs to own the app's own ID so that only one instance runs.
+5. Release to a test channel with `snapcraft release yanklog <revision> beta`, install it
+   with `sudo snap install yanklog --beta`, and check it.
+6. Fill in the store listing (screenshots are in `packaging/flatpak/screenshots/`) and
+   release the same revisions to `stable`.
+
+For later releases, repeat steps 3, 5 and 6 with the snaps built from the release tag.
+
 ## Linux Compatibility
 
 The AppImage release target is:

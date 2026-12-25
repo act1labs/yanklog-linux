@@ -28,7 +28,7 @@ This repository contains:
 
 - `crates/yanklog-core`: shared Rust backend
 - `apps/linux`: native Linux app built with Rust, GTK4, and libadwaita
-- Linux installer, AppImage and Flatpak build workflows, reproducible build notes, and the Flathub packaging
+- Linux installer, AppImage, Flatpak and Snap build workflows, reproducible build notes, and the Flathub packaging
 
 ## License
 

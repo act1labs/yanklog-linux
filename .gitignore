@@ -15,3 +15,7 @@ specifications.md
 .flatpak-builder/
 build-dir/
 repo/
+*.snap
+/parts/
+/prime/
+/stage/

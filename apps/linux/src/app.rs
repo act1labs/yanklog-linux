@@ -24,7 +24,8 @@ use crate::logic::{
 };
 
 const DIRECT_APP_ID: &str = "com.yanklog.app";
-const FLATPAK_APP_ID: &str = "com.yanklog.YankLog";
+/// The id of the Flatpak, and of the snap, which shares its desktop entry.
+const SANDBOXED_APP_ID: &str = "com.yanklog.YankLog";
 const BUNDLED_LINUX_INSTALL_SCRIPT: &str = include_str!("../../../install.sh");
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const WEBSITE_URL: &str = "https://yanklog.com";
@@ -49,16 +50,26 @@ fn is_flatpak_build() -> bool {
     cfg!(feature = "flatpak")
 }
 
+fn is_snap_build() -> bool {
+    cfg!(feature = "snap")
+}
+
+/// Sandboxed builds are updated by their store, keep the database key through the
+/// Secret portal and register the tray icon without a D-Bus name of its own.
+fn is_sandboxed_build() -> bool {
+    is_flatpak_build() || is_snap_build()
+}
+
 fn app_id() -> &'static str {
-    if is_flatpak_build() {
-        FLATPAK_APP_ID
+    if is_sandboxed_build() {
+        SANDBOXED_APP_ID
     } else {
         DIRECT_APP_ID
     }
 }
 
 fn picker_app_id() -> &'static str {
-    if is_flatpak_build() {
+    if is_sandboxed_build() {
         "com.yanklog.YankLog.Picker"
     } else {
         "com.yanklog.app.picker"
@@ -475,7 +486,23 @@ button.filter-toggle:checked {
 }
 "#;
 
+/// Keeps settings and history in the snap's common folder. The default folder belongs
+/// to one revision: snapd copies it on every refresh, and a revert goes back to the
+/// old copy, which would lose everything copied since.
+fn use_common_snap_folder() {
+    let Some(common) = std::env::var_os("SNAP_USER_COMMON").map(PathBuf::from) else {
+        return;
+    };
+    std::env::set_var("XDG_DATA_HOME", common.join(".local/share"));
+    std::env::set_var("XDG_CONFIG_HOME", common.join(".config"));
+}
+
 pub fn run() {
+    if is_snap_build() {
+        // Before anything reads the folders or starts a thread.
+        use_common_snap_folder();
+    }
+
     let start_background = std::env::args().any(|arg| arg == "--background");
     let start_hidden = std::env::args().any(|arg| arg == "--hidden") || start_background;
 
@@ -633,6 +660,12 @@ fn profile() -> Profile {
 fn run_cli_update() {
     if is_flatpak_build() {
         println!("Updates for this installation are managed by Flatpak. Run `flatpak update com.yanklog.YankLog`.");
+        return;
+    }
+    if is_snap_build() {
+        println!(
+            "Updates for this installation are managed by Snap. Run `sudo snap refresh yanklog`."
+        );
         return;
     }
 
@@ -1262,7 +1295,7 @@ fn database_key_account(profile: &Profile) -> &'static str {
 }
 
 /// Native builds keep the key in the host Secret Service.
-#[cfg(not(feature = "flatpak"))]
+#[cfg(not(any(feature = "flatpak", feature = "snap")))]
 fn resolve_secure_database_key(profile: &Profile) -> Result<(String, Option<PathBuf>), String> {
     let entry = keyring::Entry::new(app_id(), database_key_account(profile))
         .map_err(|error| error.to_string())?;
@@ -1282,9 +1315,9 @@ fn resolve_secure_database_key(profile: &Profile) -> Result<(String, Option<Path
     Ok((key, migrated_path))
 }
 
-/// Flatpak builds keep the key through the Secret portal, which works whatever
+/// Sandboxed builds keep the key through the Secret portal, which works whatever
 /// password manager the host uses and needs no access to the host's keyring.
-#[cfg(feature = "flatpak")]
+#[cfg(any(feature = "flatpak", feature = "snap"))]
 fn resolve_secure_database_key(profile: &Profile) -> Result<(String, Option<PathBuf>), String> {
     async_io::block_on(async {
         let attributes = std::collections::HashMap::from([
@@ -1344,7 +1377,7 @@ fn legacy_or_new_database_key(profile: &Profile) -> Result<(String, Option<PathB
 /// Earlier Flatpak builds kept the key in the host keyring, which this build can no
 /// longer read. A new key cannot open that history, so move it aside instead of
 /// failing on every start; restoring the old build and file name recovers it.
-#[cfg(feature = "flatpak")]
+#[cfg(any(feature = "flatpak", feature = "snap"))]
 fn set_aside_unreadable_history(profile: &Profile) {
     let history = profile.data_dir().join("history.db");
     if !history.exists() {
@@ -1461,7 +1494,7 @@ fn setup_tray(
     };
     let Ok(handle) = tray
         .assume_sni_available(true)
-        .disable_dbus_name(is_flatpak_build())
+        .disable_dbus_name(is_sandboxed_build())
         .spawn()
     else {
         return;
@@ -1469,7 +1502,7 @@ fn setup_tray(
     let update_tray_handle = handle.clone();
     thread::spawn(move || {
         let profile = profile();
-        if is_flatpak_build()
+        if is_sandboxed_build()
             || profile.dev
             || std::env::var("YANKLOG_DISABLE_UPDATE_CHECK").as_deref() == Ok("1")
         {
@@ -1632,7 +1665,7 @@ fn show_update_status_window(app: &adw::Application) {
     let update_profile = profile();
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let result = if is_flatpak_build() || update_profile.dev {
+        let result = if is_sandboxed_build() || update_profile.dev {
             UpdateStatusResult::Disabled
         } else {
             match check_for_update(&update_profile, APP_VERSION) {
@@ -1750,6 +1783,8 @@ fn show_update_status_window(app: &adw::Application) {
             Ok(UpdateStatusResult::Disabled) => {
                 status.set_text(if is_flatpak_build() {
                     tr("Updates are managed by Flatpak.")
+                } else if is_snap_build() {
+                    tr("Updates are managed by Snap.")
                 } else {
                     tr("Updates are disabled for yanklog dev builds.")
                 });
@@ -1803,10 +1838,17 @@ fn set_launch_at_startup(profile: &Profile, enabled: bool) -> Result<(), String>
         return Err(tr("Startup registration is managed outside the Flatpak sandbox.").to_string());
     }
 
-    let config_home = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .ok_or_else(|| tr("Could not resolve config directory").to_string())?;
+    let config_home = if is_snap_build() {
+        // snapd starts the entry it finds here at login, matched by the `autostart` name
+        // in snapcraft.yaml. The snap cannot write to the real autostart folder.
+        std::env::var_os("SNAP_USER_DATA").map(|data| PathBuf::from(data).join(".config"))
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+    };
+    let config_home =
+        config_home.ok_or_else(|| tr("Could not resolve config directory").to_string())?;
     let autostart_dir = config_home.join("autostart");
     let desktop_file = autostart_dir.join(if profile.dev {
         "com.yanklog.dev.autostart.desktop"
@@ -2033,7 +2075,7 @@ impl ksni::Tray for YanklogTray {
             );
         }
 
-        if !is_flatpak_build() {
+        if !is_sandboxed_build() {
             items.push(
                 StandardItem {
                     label: tr("Check for update").into(),
@@ -3176,6 +3218,13 @@ fn copy_picker_entry(
 fn run_quick_picker() {
     let application = adw::Application::builder()
         .application_id(picker_app_id())
+        // A snap must declare every name it owns, and the store reviews each by hand.
+        // The picker closes on losing focus, so it does not need to be unique.
+        .flags(if is_snap_build() {
+            gtk::gio::ApplicationFlags::NON_UNIQUE
+        } else {
+            gtk::gio::ApplicationFlags::empty()
+        })
         .build();
     application.connect_activate(|app| {
         show_quick_picker_window(app, None);
@@ -4055,6 +4104,8 @@ fn show_preferences_window(app: &adw::Application, profile: &Profile, state: Rc<
         None,
         &gtk::Label::new(Some(if is_flatpak_build() {
             "Flatpak"
+        } else if is_snap_build() {
+            "Snap"
         } else {
             tr("Linux direct install / AppImage")
         })),
@@ -4730,7 +4781,10 @@ fn quick_picker_command_path() -> String {
 
 fn quick_picker_command_text() -> String {
     if is_flatpak_build() {
-        return format!("flatpak run {FLATPAK_APP_ID} --pick");
+        return format!("flatpak run {SANDBOXED_APP_ID} --pick");
+    }
+    if is_snap_build() {
+        return "snap run yanklog --pick".to_string();
     }
 
     let command = format!(

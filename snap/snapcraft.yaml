@@ -1,0 +1,77 @@
+name: yanklog
+title: yanklog
+base: core24
+adopt-info: yanklog
+summary: Searchable clipboard history, encrypted on your device
+description: |
+  yanklog keeps what you copy searchable without sending clipboard content off your
+  device. History is stored in a local encrypted database and can be paused or
+  filtered whenever needed.
+
+  Search the complete history, pin useful clips, undo accidental deletions, and open
+  the keyboard-focused Quick Pick window from a desktop shortcut. Retention limits and
+  privacy filters control what is captured and how long it is kept.
+
+  To open Quick Pick with a shortcut, bind this command in your desktop's keyboard
+  settings:
+
+      snap run yanklog --pick
+license: MIT
+icon: assets/logo.svg
+website: https://yanklog.com
+contact: https://github.com/act1labs/yanklog-linux/issues
+source-code: https://github.com/act1labs/yanklog-linux
+issues: https://github.com/act1labs/yanklog-linux/issues
+
+grade: stable
+confinement: strict
+compression: lzo
+
+platforms:
+  amd64:
+  arm64:
+
+slots:
+  # GTK owns this name so that a second launch shows the running window.
+  dbus-yanklog:
+    interface: dbus
+    bus: session
+    name: com.yanklog.YankLog
+
+apps:
+  yanklog:
+    command: bin/yanklog
+    # Adds the desktop, desktop-legacy, wayland, x11, opengl and gsettings plugs. There
+    # is deliberately no network plug, and no password-manager-service: the database key
+    # goes through the Secret portal, which the desktop plug covers.
+    extensions: [gnome]
+    desktop: share/applications/yanklog.desktop
+    common-id: com.yanklog.YankLog
+    # The file "Start at login" writes to $SNAP_USER_DATA/.config/autostart.
+    autostart: com.yanklog.app.autostart.desktop
+    slots: [dbus-yanklog]
+
+parts:
+  yanklog:
+    plugin: rust
+    source: .
+    rust-channel: "1.92"
+    rust-path: [apps/linux]
+    rust-features: [snap]
+    build-packages:
+      - make
+      - perl
+      - pkg-config
+    override-pull: |
+      craftctl default
+      craftctl set version="$(sed -n 's/^version = "\(.*\)"/\1/p' apps/linux/Cargo.toml | head -n 1)"
+    override-build: |
+      craftctl default
+      install -d "$CRAFT_PART_INSTALL/share/applications"
+      # snapd names the entry yanklog_yanklog.desktop, so tell the desktop which windows
+      # belong to it.
+      sed -e 's|^Icon=.*|Icon=${SNAP}/meta/gui/icon.svg|' \
+        -e '/^StartupNotify=/a StartupWMClass=com.yanklog.YankLog' \
+        packaging/flatpak/com.yanklog.YankLog.desktop \
+        > "$CRAFT_PART_INSTALL/share/applications/yanklog.desktop"
+      install -Dm644 LICENSES/MIT.txt "$CRAFT_PART_INSTALL/share/licenses/yanklog/MIT.txt"
