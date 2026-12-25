@@ -2,6 +2,7 @@ pub mod backup;
 mod clipboard;
 mod config;
 mod database;
+mod history_profile;
 mod profile;
 mod updater;
 
@@ -16,6 +17,10 @@ pub use config::{
     MAX_QUICK_PICK_ITEMS,
 };
 pub use database::{ClipboardEntry, Database};
+pub use history_profile::{
+    HistoryProfile, HistoryProfileError, HistoryProfiles, RecordingRules,
+    DEFAULT_HISTORY_PROFILE_ID, MAX_HISTORY_PROFILE_NAME_CHARS,
+};
 pub use profile::{Platform, Profile};
 pub use updater::{
     check_for_update, install_update as install_profile_update,

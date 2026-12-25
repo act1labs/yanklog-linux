@@ -1,3 +1,5 @@
+mod profiles;
+
 use adw::prelude::*;
 use ashpd::desktop::background::Background;
 use gtk::glib;
@@ -14,13 +16,17 @@ use std::time::{Duration, Instant};
 use yanklog_core::{
     check_for_update, copy_to_clipboard, install_profile_update, profile_release_notes,
     system_clipboard_available, ClipboardContent, ClipboardEntry, ClipboardMonitor, Config,
-    Database, Platform, Profile, ThemePreference, MAX_IMAGE_BYTES, MAX_QUICK_PICK_ITEMS,
+    Database, HistoryProfiles, Platform, Profile, ThemePreference, DEFAULT_HISTORY_PROFILE_ID,
+    MAX_IMAGE_BYTES, MAX_QUICK_PICK_ITEMS,
 };
 
 use crate::i18n::{self, tr, trf};
 use crate::logic::{
     content_summary, diff_rows, listen_for_signals, section_title, signal_running_instance,
     truncate_preview, PauseState, SecretHint,
+};
+use profiles::{
+    menu_label, open_active_profile, profiles_group, switch_profile, ProfileList, ProfileSwitcher,
 };
 
 const DIRECT_APP_ID: &str = "com.yanklog.app";
@@ -67,6 +73,9 @@ fn picker_app_id() -> &'static str {
 
 /// Widget name that tells the main window apart from the app's other windows.
 const MAIN_WINDOW_NAME: &str = "yanklog-main-window";
+/// Widget name of the update window, which stays open while profiles are switched.
+const UPDATE_WINDOW_NAME: &str = "yanklog-update-window";
+const STORAGE_PAGE_NAME: &str = "storage";
 
 const YANKLOG_CSS: &str = r#"
 @define-color yanklog_green #1F7A3D;
@@ -545,10 +554,16 @@ pub fn run() {
         let app = app.clone();
         let starting = Rc::clone(&starting);
         let show_requested = Rc::clone(&show_requested);
-        open_database_in_background(profile(), start_background, move |result| {
+        let open = move || open_active_profile(start_background);
+        run_in_background(open, move |result| {
             starting.set(false);
             match result {
-                Ok(database) => build_main_window(&app, database, show_requested.get()),
+                Ok((database, warning)) => {
+                    let window = build_main_window(&app, database, show_requested.get());
+                    if let Some(warning) = warning {
+                        show_error_dialog(Some(window.upcast_ref()), &warning);
+                    }
+                }
                 Err(err) => show_error_dialog(
                     None,
                     &trf("Failed to open yanklog database: {err}", &[("err", &err)]),
@@ -565,14 +580,14 @@ pub fn run() {
 const LOGIN_KEYRING_WAIT: Duration = Duration::from_secs(90);
 const LOGIN_KEYRING_RETRY: Duration = Duration::from_secs(2);
 
-fn open_database_in_background(
-    profile: Profile,
-    wait_for_keyring: bool,
-    on_complete: impl FnOnce(Result<Database, String>) + 'static,
+/// Runs database work off the main thread, then `on_complete` back on it.
+fn run_in_background<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    on_complete: impl FnOnce(Result<T, String>) + 'static,
 ) {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let _ = sender.send(open_database_with_secure_key(&profile, wait_for_keyring));
+        let _ = sender.send(work());
     });
 
     let mut on_complete = Some(on_complete);
@@ -676,10 +691,14 @@ fn run_cli_update() {
     }
 }
 
-fn build_main_window(app: &adw::Application, database: Database, present_window: bool) {
+fn build_main_window(
+    app: &adw::Application,
+    database: Database,
+    present_window: bool,
+) -> gtk::ApplicationWindow {
     let profile = profile();
     let database = Arc::new(Mutex::new(database));
-    let config = Arc::new(Mutex::new(Config::load(&profile).unwrap_or_default()));
+    let config = Arc::new(Mutex::new(HistoryProfiles::load_config(&profile)));
     let poll_interval_ms = config
         .lock()
         .map(|config| config.poll_interval_ms)
@@ -723,6 +742,7 @@ fn build_main_window(app: &adw::Application, database: Database, present_window:
     header.set_title_widget(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
     // Closing the window keeps yanklog running, so quitting must not depend on a tray.
     header.pack_end(&main_menu_button(app));
+    let profile_switcher = ProfileSwitcher::new();
     let settings_button = gtk::Button::with_label(tr("Settings"));
     let pause_button = gtk::Button::with_label(tr("Pause"));
     let pause_options_button = gtk::MenuButton::new();
@@ -749,6 +769,7 @@ fn build_main_window(app: &adw::Application, database: Database, present_window:
 
     let action_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     action_row.set_halign(gtk::Align::End);
+    action_row.append(&profile_switcher.button);
     action_row.append(&pause_button);
     action_row.append(&pause_options_button);
     action_row.append(&settings_button);
@@ -759,6 +780,8 @@ fn build_main_window(app: &adw::Application, database: Database, present_window:
 
     let action_status = gtk::Label::new(None);
     action_status.set_xalign(0.0);
+    // A long profile name in the message must not widen the window.
+    action_status.set_ellipsize(gtk::pango::EllipsizeMode::End);
     action_status.add_css_class("status-toast");
     let undo_button = gtk::Button::with_label(tr("Undo"));
     undo_button.set_visible(false);
@@ -836,7 +859,9 @@ fn build_main_window(app: &adw::Application, database: Database, present_window:
         search_debounce: Rc::new(Cell::new(0_u64)),
         last_deleted: Rc::new(RefCell::new(None)),
         undo_button: undo_button.clone(),
+        profiles: profile_switcher,
     });
+    state.profiles.connect(app, &state);
     refresh_entries(&state, None);
 
     {
@@ -986,6 +1011,7 @@ fn build_main_window(app: &adw::Application, database: Database, present_window:
         window.present();
         maybe_show_onboarding(app, &window, &profile, Rc::clone(&state));
     }
+    window
 }
 
 fn maybe_show_onboarding(
@@ -1106,7 +1132,7 @@ fn maybe_show_onboarding(
                 return;
             }
 
-            let mut next_config = Config::load(&profile).unwrap_or_default();
+            let mut next_config = HistoryProfiles::load_config(&profile);
             next_config.privacy.ignore_secret_like = ignore_secrets.is_active();
             next_config.privacy.ignore_one_time_codes = ignore_codes.is_active();
             next_config.launch_at_startup = launch_at_startup.is_active();
@@ -1128,7 +1154,8 @@ fn maybe_show_onboarding(
                     button.set_sensitive(true);
                     match result {
                         Ok(enabled) if enabled == next_config.launch_at_startup => {
-                            if let Err(error) = next_config.save_linux_app(&profile) {
+                            if let Err(error) = HistoryProfiles::save_config(&profile, &next_config)
+                            {
                                 show_status(
                                     &status,
                                     &trf("Could not save settings: {error}", &[("error", &error)]),
@@ -1153,7 +1180,7 @@ fn maybe_show_onboarding(
                 });
                 return;
             }
-            if let Err(error) = next_config.save_linux_app(&profile) {
+            if let Err(error) = HistoryProfiles::save_config(&profile, &next_config) {
                 show_status(
                     &status,
                     &trf("Could not save settings: {error}", &[("error", &error)]),
@@ -1204,10 +1231,14 @@ fn onboarding_page(title: &str, body: &str) -> gtk::Box {
     page
 }
 
+/// Opens the database of the history profile `id`.
 fn open_database_with_secure_key(
     profile: &Profile,
+    id: &str,
     wait_for_keyring: bool,
 ) -> Result<Database, String> {
+    let data_dir = HistoryProfiles::data_dir(profile, id);
+    let account = database_key_account(profile, id);
     let deadline = Instant::now()
         + if wait_for_keyring {
             LOGIN_KEYRING_WAIT
@@ -1215,7 +1246,7 @@ fn open_database_with_secure_key(
             Duration::ZERO
         };
     let key_result = loop {
-        match resolve_secure_database_key(profile) {
+        match resolve_secure_database_key(&data_dir, &account) {
             Ok(resolved) => break Ok(resolved),
             Err(error) if Instant::now() < deadline => {
                 eprintln!("Secure key storage not ready yet, retrying: {error}");
@@ -1227,8 +1258,8 @@ fn open_database_with_secure_key(
 
     match key_result {
         Ok((key, legacy_key_path)) => {
-            let database = Database::open_with_key(profile.clone(), &key)
-                .map_err(|error| error.to_string())?;
+            let database =
+                Database::open_at_with_key(data_dir, &key).map_err(|error| error.to_string())?;
             if let Some(path) = legacy_key_path {
                 if let Err(error) = std::fs::remove_file(&path) {
                     eprintln!(
@@ -1239,7 +1270,6 @@ fn open_database_with_secure_key(
             Ok(database)
         }
         Err(error) => {
-            let data_dir = profile.data_dir();
             if data_dir.join("history.db").exists() && !data_dir.join("secret.key").exists() {
                 // The existing history's key lives in Secret Service. Falling back would
                 // create a new local key that cannot open it.
@@ -1248,24 +1278,59 @@ fn open_database_with_secure_key(
             eprintln!(
                 "Secure key storage unavailable; using the protected local key file: {error}"
             );
-            Database::open(profile.clone()).map_err(|database_error| database_error.to_string())
+            Database::open_at(data_dir).map_err(|database_error| database_error.to_string())
         }
     }
 }
 
-fn database_key_account(profile: &Profile) -> &'static str {
-    if profile.dev {
+/// The keyring entry holding a history profile's database key.
+fn database_key_account(profile: &Profile, id: &str) -> String {
+    let account = if profile.dev {
         "database-key-dev"
     } else {
         "database-key"
+    };
+    if id == DEFAULT_HISTORY_PROFILE_ID {
+        account.to_string()
+    } else {
+        format!("{account}:{id}")
     }
+}
+
+#[cfg(not(feature = "flatpak"))]
+fn delete_database_key(profile: &Profile, id: &str) -> Result<(), String> {
+    let deleted = keyring::Entry::new(app_id(), &database_key_account(profile, id))
+        .and_then(|entry| entry.delete_credential());
+    match deleted {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(feature = "flatpak")]
+fn delete_database_key(profile: &Profile, id: &str) -> Result<(), String> {
+    let account = database_key_account(profile, id);
+    async_io::block_on(async {
+        oo7::Keyring::new()
+            .await?
+            .delete(&key_attributes(&account))
+            .await
+    })
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(feature = "flatpak")]
+fn key_attributes(account: &str) -> std::collections::HashMap<&'static str, &str> {
+    std::collections::HashMap::from([("application", app_id()), ("account", account)])
 }
 
 /// Native builds keep the key in the host Secret Service.
 #[cfg(not(feature = "flatpak"))]
-fn resolve_secure_database_key(profile: &Profile) -> Result<(String, Option<PathBuf>), String> {
-    let entry = keyring::Entry::new(app_id(), database_key_account(profile))
-        .map_err(|error| error.to_string())?;
+fn resolve_secure_database_key(
+    data_dir: &Path,
+    account: &str,
+) -> Result<(String, Option<PathBuf>), String> {
+    let entry = keyring::Entry::new(app_id(), account).map_err(|error| error.to_string())?;
     match entry.get_password() {
         Ok(key) if Database::is_valid_encryption_key(key.trim()) => {
             return Ok((key.trim().to_string(), None));
@@ -1275,7 +1340,7 @@ fn resolve_secure_database_key(profile: &Profile) -> Result<(String, Option<Path
         Err(error) => return Err(error.to_string()),
     }
 
-    let (key, migrated_path) = legacy_or_new_database_key(profile)?;
+    let (key, migrated_path) = legacy_or_new_database_key(data_dir)?;
     entry
         .set_password(&key)
         .map_err(|error| error.to_string())?;
@@ -1285,12 +1350,12 @@ fn resolve_secure_database_key(profile: &Profile) -> Result<(String, Option<Path
 /// Flatpak builds keep the key through the Secret portal, which works whatever
 /// password manager the host uses and needs no access to the host's keyring.
 #[cfg(feature = "flatpak")]
-fn resolve_secure_database_key(profile: &Profile) -> Result<(String, Option<PathBuf>), String> {
+fn resolve_secure_database_key(
+    data_dir: &Path,
+    account: &str,
+) -> Result<(String, Option<PathBuf>), String> {
     async_io::block_on(async {
-        let attributes = std::collections::HashMap::from([
-            ("application", app_id()),
-            ("account", database_key_account(profile)),
-        ]);
+        let attributes = key_attributes(account);
         let keyring = oo7::Keyring::new()
             .await
             .map_err(|error| error.to_string())?;
@@ -1310,9 +1375,9 @@ fn resolve_secure_database_key(profile: &Profile) -> Result<(String, Option<Path
             };
         }
 
-        let (key, migrated_path) = legacy_or_new_database_key(profile)?;
+        let (key, migrated_path) = legacy_or_new_database_key(data_dir)?;
         if migrated_path.is_none() {
-            set_aside_unreadable_history(profile);
+            set_aside_unreadable_history(data_dir);
         }
         keyring
             .create_item(tr("yanklog database key"), &attributes, key.as_str(), true)
@@ -1323,8 +1388,8 @@ fn resolve_secure_database_key(profile: &Profile) -> Result<(String, Option<Path
 }
 
 /// Reuses the key from the legacy key file when there is one, otherwise makes a new key.
-fn legacy_or_new_database_key(profile: &Profile) -> Result<(String, Option<PathBuf>), String> {
-    let legacy_key_path = profile.data_dir().join("secret.key");
+fn legacy_or_new_database_key(data_dir: &Path) -> Result<(String, Option<PathBuf>), String> {
+    let legacy_key_path = data_dir.join("secret.key");
     if !legacy_key_path.exists() {
         return Ok((Database::generate_encryption_key(), None));
     }
@@ -1345,15 +1410,13 @@ fn legacy_or_new_database_key(profile: &Profile) -> Result<(String, Option<PathB
 /// longer read. A new key cannot open that history, so move it aside instead of
 /// failing on every start; restoring the old build and file name recovers it.
 #[cfg(feature = "flatpak")]
-fn set_aside_unreadable_history(profile: &Profile) {
-    let history = profile.data_dir().join("history.db");
+fn set_aside_unreadable_history(data_dir: &Path) {
+    let history = data_dir.join("history.db");
     if !history.exists() {
         return;
     }
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let aside = profile
-        .data_dir()
-        .join(format!("history.db.unreadable-{stamp}"));
+    let aside = data_dir.join(format!("history.db.unreadable-{stamp}"));
     match std::fs::rename(&history, &aside) {
         Ok(()) => eprintln!(
             "The history database's key is not in the Secret portal; moved it to {}",
@@ -1458,7 +1521,9 @@ fn setup_tray(
         sender,
         update_available: None,
         pause_state: Arc::clone(&pause_state),
+        profiles: Arc::clone(&state.profiles.list),
     };
+    let profile_list = Arc::clone(&state.profiles.list);
     let Ok(handle) = tray
         .assume_sni_available(true)
         .disable_dbus_name(is_flatpak_build())
@@ -1505,6 +1570,7 @@ fn setup_tray(
                 TrayCommand::QuickPick => {
                     show_quick_picker_window(&app, Some(picker_shared(&state)))
                 }
+                TrayCommand::SwitchProfile(id) => switch_profile(&state, &id),
                 TrayCommand::CheckUpdate => show_update_status_window(&app),
                 TrayCommand::Settings => {
                     show_preferences_window(&app, &profile(), Rc::clone(&state))
@@ -1531,11 +1597,15 @@ fn setup_tray(
     });
 
     let refresh_tray_handle = handle.clone();
-    let last_tray_paused = Cell::new(pause_state.is_paused());
+    let tray_state = move || {
+        let profiles = profile_list.lock().ok().map(|list| list.clone());
+        (pause_state.is_paused(), profiles)
+    };
+    let shown_tray_state = RefCell::new(tray_state());
     glib::timeout_add_seconds_local(1, move || {
-        let paused = pause_state.is_paused();
-        if paused != last_tray_paused.get() {
-            last_tray_paused.set(paused);
+        let current = tray_state();
+        if current != *shown_tray_state.borrow() {
+            shown_tray_state.replace(current);
             let _ = refresh_tray_handle.update(|_| {});
         }
         glib::ControlFlow::Continue
@@ -1561,6 +1631,7 @@ fn show_update_status_window(app: &adw::Application) {
         // and the install buttons appear.
         .resizable(false)
         .build();
+    update_window.set_widget_name(UPDATE_WINDOW_NAME);
 
     let title = gtk::Label::new(Some(tr("Software Update")));
     title.set_xalign(0.0);
@@ -1904,6 +1975,7 @@ fn desktop_exec_quote(path: &Path) -> String {
 enum TrayCommand {
     Show,
     QuickPick,
+    SwitchProfile(String),
     CheckUpdate,
     Settings,
     PauseFor(Option<u64>),
@@ -1917,6 +1989,7 @@ struct YanklogTray {
     sender: mpsc::Sender<TrayCommand>,
     update_available: Option<String>,
     pause_state: Arc<PauseState>,
+    profiles: Arc<Mutex<ProfileList>>,
 }
 
 impl ksni::Tray for YanklogTray {
@@ -1961,6 +2034,35 @@ impl ksni::Tray for YanklogTray {
             }
             .into(),
         ];
+
+        let profiles = self.profiles.lock().ok().map(|list| list.clone());
+        if let Some(profiles) = profiles.filter(|profiles| profiles.items.len() > 1) {
+            let selected = profiles.active_index();
+            let (ids, names): (Vec<_>, Vec<_>) = profiles.items.into_iter().unzip();
+            items.push(
+                SubMenu {
+                    label: tr("Profile").into(),
+                    submenu: vec![RadioGroup {
+                        selected,
+                        select: Box::new(move |tray: &mut Self, index| {
+                            if let Some(id) = ids.get(index) {
+                                let _ = tray.sender.send(TrayCommand::SwitchProfile(id.clone()));
+                            }
+                        }),
+                        options: names
+                            .iter()
+                            .map(|name| RadioItem {
+                                label: menu_label(name),
+                                ..Default::default()
+                            })
+                            .collect(),
+                    }
+                    .into()],
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
 
         if self.pause_state.is_paused() {
             items.push(
@@ -2298,6 +2400,7 @@ struct AppState {
     search_debounce: Rc<Cell<u64>>,
     last_deleted: Rc<RefCell<Option<yanklog_core::ClipboardEntry>>>,
     undo_button: gtk::Button,
+    profiles: ProfileSwitcher,
 }
 
 type HistoryPage = (Vec<yanklog_core::ClipboardEntry>, usize, usize);
@@ -2701,6 +2804,7 @@ impl AppState {
             search_debounce: Rc::clone(&self.search_debounce),
             last_deleted: Rc::clone(&self.last_deleted),
             undo_button: self.undo_button.clone(),
+            profiles: self.profiles.clone(),
         }
     }
 }
@@ -3040,10 +3144,6 @@ fn start_clipboard_monitor(
             // Give the main thread a moment to report a password-manager hint for this change.
             thread::sleep(Duration::from_millis(300));
             if !pause_state.is_paused() && !secret_hint.seen_since(poll_started) {
-                let config = config
-                    .lock()
-                    .map(|config| config.clone())
-                    .unwrap_or_default();
                 record_clipboard(&database, &config, &history_revision, &content);
             }
         }
@@ -3054,10 +3154,18 @@ fn start_clipboard_monitor(
 /// Saves a clipboard change if allowed, then applies the history limits.
 fn record_clipboard(
     database: &Mutex<Database>,
-    config: &Config,
+    config: &Mutex<Config>,
     history_revision: &AtomicU64,
     content: &ClipboardContent,
 ) {
+    // Lock the database before reading the settings: switching profiles replaces both.
+    let Ok(database) = database.lock() else {
+        return;
+    };
+    let config = config
+        .lock()
+        .map(|config| config.clone())
+        .unwrap_or_default();
     let should_save = match content {
         ClipboardContent::Text(text) => !config.should_ignore_clipboard(text),
         ClipboardContent::Image(png) => config.save_images && png.len() <= MAX_IMAGE_BYTES,
@@ -3065,18 +3173,16 @@ fn record_clipboard(
     if !should_save {
         return;
     }
-    if let Ok(database) = database.lock() {
-        let result = match content {
-            ClipboardContent::Text(text) => database.insert_entry(text, "text"),
-            ClipboardContent::Image(png) => database.insert_image(png),
-        };
-        if result.is_ok() {
-            if config.max_history_size > 0 {
-                let _ = database.prune_old_entries(config.max_history_size);
-            }
-            let _ = database.clear_older_than_days(config.retention.max_age_days);
-            history_revision.fetch_add(1, Ordering::SeqCst);
+    let result = match content {
+        ClipboardContent::Text(text) => database.insert_entry(text, "text"),
+        ClipboardContent::Image(png) => database.insert_image(png),
+    };
+    if result.is_ok() {
+        if config.max_history_size > 0 {
+            let _ = database.prune_old_entries(config.max_history_size);
         }
+        let _ = database.clear_older_than_days(config.retention.max_age_days);
+        history_revision.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -3122,10 +3228,6 @@ fn start_focus_capture(
                 ClipboardContent::Image(png) => monitor.observe_png(png) || new_offer,
             };
             if changed && record {
-                let config = config
-                    .lock()
-                    .map(|config| config.clone())
-                    .unwrap_or_default();
                 record_clipboard(&database, &config, &history_revision, &content);
             }
         }),
@@ -3201,11 +3303,11 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
         }
         None => {
             let profile = profile();
-            let config = Config::load(&profile).unwrap_or_default();
+            let config = HistoryProfiles::load_config(&profile);
             apply_theme(&config);
-            let key_profile = profile.clone();
+            let id = ProfileList::load().active;
             let database =
-                match thread::spawn(move || open_database_with_secure_key(&key_profile, false))
+                match thread::spawn(move || open_database_with_secure_key(&profile, &id, false))
                     .join()
                     .unwrap_or_else(|_| {
                         Err(tr("The database worker stopped unexpectedly.").to_string())
@@ -3592,6 +3694,15 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
     header_row.add_css_class("picker-header");
     header_row.append(&search_entry);
     header_row.append(&filter_box);
+    if let Some(name) = ProfileList::load().distinct_name() {
+        let profile_label = gtk::Label::new(Some(name));
+        profile_label.set_tooltip_text(Some(tr("Active profile")));
+        profile_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        profile_label.set_max_width_chars(14);
+        profile_label.set_valign(gtk::Align::Center);
+        profile_label.add_css_class("status-pill");
+        header_row.append(&profile_label);
+    }
     header_row.append(&shortcut_help_button);
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     body.set_vexpand(true);
@@ -3874,7 +3985,7 @@ fn show_preferences_window(app: &adw::Application, profile: &Profile, state: Rc<
     let config = shared_config
         .lock()
         .map(|config| config.clone())
-        .unwrap_or_else(|_| Config::load(profile).unwrap_or_default());
+        .unwrap_or_else(|_| HistoryProfiles::load_config(profile));
 
     let history_limit = spin_control(1.0, 100_000.0, 100.0, config.max_history_size as f64);
     let preview_length = spin_control(40.0, 2_000.0, 10.0, config.max_preview_length as f64);
@@ -3942,16 +4053,24 @@ fn show_preferences_window(app: &adw::Application, profile: &Profile, state: Rc<
         Some(tr("Restart yanklog to apply the language change.")),
         &language,
     ));
+    appearance_group.add(&preference_row(
+        tr("Preview length"),
+        Some(tr("Characters kept for each row.")),
+        &preview_length,
+    ));
+    // Which settings belong to the active profile only matters once there are several.
+    let applies_to = state.profiles.current().distinct_name().map(|name| {
+        trf(
+            "These settings apply only to the profile “{name}”.",
+            &[("name", &glib::markup_escape_text(name))],
+        )
+    });
     let history_group = preference_group(tr("History"));
+    history_group.set_description(applies_to.as_deref());
     history_group.add(&preference_row(
         tr("History limit"),
         Some(tr("Older unpinned items are removed first.")),
         &history_limit,
-    ));
-    history_group.add(&preference_row(
-        tr("Preview length"),
-        Some(tr("Characters kept for each row.")),
-        &preview_length,
     ));
     history_group.add(&preference_row(
         tr("Keep history"),
@@ -3989,6 +4108,7 @@ fn show_preferences_window(app: &adw::Application, profile: &Profile, state: Rc<
 
     let privacy_page = preference_page(tr("Privacy"), "channel-secure-symbolic");
     let never_group = preference_group(tr("Never record"));
+    never_group.set_description(applies_to.as_deref());
     never_group.add(&preference_row(
         tr("Secret-like values"),
         Some(tr("Passwords, API keys and private tokens.")),
@@ -4214,7 +4334,7 @@ fn save_preferences(
     shared_config: &Arc<Mutex<Config>>,
     status_label: &gtk::Label,
 ) {
-    let previous = Config::load(profile).unwrap_or_default();
+    let previous = HistoryProfiles::load_config(profile);
     let mut next = previous.clone();
     next.max_history_size = controls.history_limit.value().round() as usize;
     next.max_preview_length = controls.preview_length.value().round() as usize;
@@ -4246,6 +4366,9 @@ fn save_preferences(
             launch_at_startup.set_sensitive(true);
             match result {
                 Ok(enabled) if enabled == next.launch_at_startup => {
+                    // The profile may have been switched while the desktop was asking.
+                    let mut next = HistoryProfiles::load_config(&profile);
+                    next.launch_at_startup = enabled;
                     save_preferences_result(next, &profile, &shared_config, &status_label);
                 }
                 Ok(_) => {
@@ -4280,7 +4403,7 @@ fn save_preferences_result(
     shared_config: &Arc<Mutex<Config>>,
     status_label: &gtk::Label,
 ) {
-    match next.save_linux_app(profile) {
+    match HistoryProfiles::save_config(profile, &next) {
         Ok(()) => {
             if let Ok(mut config) = shared_config.lock() {
                 *config = next.clone();
@@ -4350,10 +4473,12 @@ fn storage_page(
     status_label: &gtk::Label,
     state: Rc<AppState>,
 ) -> adw::PreferencesPage {
-    let database_path = profile.data_dir().join("history.db");
+    let profiles = state.profiles.current();
+    let data_dir = HistoryProfiles::data_dir(profile, &profiles.active);
+    let database_path = data_dir.join("history.db");
     let database_path_text = database_path.to_string_lossy().to_string();
 
-    let key_storage = if profile.data_dir().join("secret.key").exists() {
+    let key_storage = if data_dir.join("secret.key").exists() {
         tr("Protected local file (Secret Service unavailable)")
     } else {
         tr("Linux Secret Service")
@@ -4405,7 +4530,8 @@ fn storage_page(
             let state = Rc::clone(&state);
             let status_label = status_label.clone();
             chooser.run_async(move |chooser, response| {
-                if response == gtk::ResponseType::Accept {
+                // Switching profiles closes Settings; do not act on the new profile then.
+                if response == gtk::ResponseType::Accept && parent.is_visible() {
                     if let Some(path) = chooser.file().and_then(|file| file.path()) {
                         show_export_backup_dialog(
                             &parent,
@@ -4443,7 +4569,8 @@ fn storage_page(
             let state = Rc::clone(&state);
             let status_label = status_label.clone();
             chooser.run_async(move |chooser, response| {
-                if response == gtk::ResponseType::Accept {
+                // Switching profiles closes Settings; do not act on the new profile then.
+                if response == gtk::ResponseType::Accept && parent.is_visible() {
                     if let Some(path) = chooser.file().and_then(|file| file.path()) {
                         show_import_backup_dialog(
                             &parent,
@@ -4478,12 +4605,26 @@ fn storage_page(
     backup_group.set_description(Some(
         tr("Clipboard history is stored locally. Backups use password-based XChaCha20-Poly1305 encryption."),
     ));
-    let backup_row = preference_row(tr("Encrypted backup"), None, &export_button);
+    let backup_row = preference_row(
+        tr("Encrypted backup"),
+        profiles
+            .distinct_name()
+            .map(|name| {
+                trf(
+                    "Saves and restores only the profile “{name}”.",
+                    &[("name", &glib::markup_escape_text(name))],
+                )
+            })
+            .as_deref(),
+        &export_button,
+    );
     import_button.set_valign(gtk::Align::Center);
     backup_row.add_suffix(&import_button);
     backup_group.add(&backup_row);
 
     let page = preference_page(tr("Storage"), "drive-harddisk-symbolic");
+    page.set_name(Some(STORAGE_PAGE_NAME));
+    page.add(&profiles_group(parent, status_label, Rc::clone(&state)));
     page.add(&history_group);
     page.add(&backup_group);
     page
@@ -4559,7 +4700,7 @@ fn show_export_backup_dialog(
             let count = entries.len();
             let settings = include_settings
                 .is_active()
-                .then(|| Config::load(&profile).unwrap_or_default());
+                .then(|| HistoryProfiles::load_config(&profile));
             match yanklog_core::backup::write_encrypted(&path, &password_text, entries, settings) {
                 Ok(()) => {
                     show_status(
@@ -4666,7 +4807,7 @@ fn show_import_backup_dialog(
             }
             if include_settings.is_active() {
                 if let Some(config) = backup.config {
-                    if let Err(error) = config.save_linux_app(&profile) {
+                    if let Err(error) = HistoryProfiles::save_config(&profile, &config) {
                         show_status(
                             &dialog_status,
                             &trf(
