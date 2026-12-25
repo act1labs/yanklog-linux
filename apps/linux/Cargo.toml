@@ -13,6 +13,7 @@ path = "src/main.rs"
 [features]
 default = []
 flatpak = ["dep:oo7"]
+snap = ["dep:oo7"]
 
 [dependencies]
 chrono = "0.4"

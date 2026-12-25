@@ -257,6 +257,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Update installed, but restart failed:\n\n{err}", "Đã cài đặt bản cập nhật nhưng không thể khởi động lại:\n\n{err}"),
     ("Updates are disabled for yanklog dev builds.", "Tính năng cập nhật bị tắt trong bản phát triển của yanklog."),
     ("Updates are managed by Flatpak.", "Flatpak quản lý việc cập nhật."),
+    ("Updates are managed by Snap.", "Snap quản lý việc cập nhật."),
     ("Version", "Phiên bản"),
     ("Visible items", "Số mục hiển thị"),
     ("Website", "Trang web"),
