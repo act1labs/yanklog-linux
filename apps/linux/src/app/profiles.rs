@@ -59,7 +59,7 @@ pub(super) fn menu_label(name: &str) -> String {
     name.replace('_', "__")
 }
 
-/// The profile button in the main window's header, and what it shows.
+/// The main window's profile button, and what it shows.
 #[derive(Clone)]
 pub(super) struct ProfileSwitcher {
     pub(super) button: gtk::MenuButton,
@@ -76,7 +76,7 @@ impl ProfileSwitcher {
         let list = ProfileList::load();
         let label = gtk::Label::new(None);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        label.set_max_width_chars(24);
+        label.set_max_width_chars(22);
         let menu = gtk::gio::Menu::new();
         let button = gtk::MenuButton::builder()
             .child(&label)
@@ -84,7 +84,6 @@ impl ProfileSwitcher {
             .tooltip_text(tr("Switch profile"))
             .menu_model(&menu)
             .build();
-        button.add_css_class("profile-switcher");
         let switcher = Self {
             button,
             label,
@@ -101,7 +100,7 @@ impl ProfileSwitcher {
         switcher
     }
 
-    /// Adds the actions behind the header menu.
+    /// Adds the actions behind the button's menu.
     pub(super) fn connect(&self, app: &adw::Application, state: &Rc<AppState>) {
         self.action.connect_activate({
             let state = Rc::clone(state);
@@ -163,7 +162,8 @@ impl ProfileSwitcher {
 
     fn show_list(&self) {
         let list = self.current();
-        self.label.set_text(list.active_name());
+        self.label
+            .set_text(&trf("Profile: {name}", &[("name", &list.active_name())]));
         self.action.set_state(&list.active.to_variant());
 
         let profiles = gtk::gio::Menu::new();

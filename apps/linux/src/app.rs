@@ -178,12 +178,6 @@ headerbar button:hover {
   background: @card_bg_color;
 }
 
-headerbar .profile-switcher > button,
-headerbar .profile-switcher > button:hover,
-headerbar .profile-switcher > button:active {
-  padding: 0 10px;
-}
-
 /* libadwaita draws the round background of minimize, maximize and close on the icon
    inside the button. A background on the button too would show as a second shape. */
 headerbar windowcontrols button,
@@ -749,7 +743,6 @@ fn build_main_window(
     // Closing the window keeps yanklog running, so quitting must not depend on a tray.
     header.pack_end(&main_menu_button(app));
     let profile_switcher = ProfileSwitcher::new();
-    header.pack_start(&profile_switcher.button);
     let settings_button = gtk::Button::with_label(tr("Settings"));
     let pause_button = gtk::Button::with_label(tr("Pause"));
     let pause_options_button = gtk::MenuButton::new();
@@ -776,6 +769,7 @@ fn build_main_window(
 
     let action_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     action_row.set_halign(gtk::Align::End);
+    action_row.append(&profile_switcher.button);
     action_row.append(&pause_button);
     action_row.append(&pause_options_button);
     action_row.append(&settings_button);
@@ -786,6 +780,8 @@ fn build_main_window(
 
     let action_status = gtk::Label::new(None);
     action_status.set_xalign(0.0);
+    // A long profile name in the message must not widen the window.
+    action_status.set_ellipsize(gtk::pango::EllipsizeMode::End);
     action_status.add_css_class("status-toast");
     let undo_button = gtk::Button::with_label(tr("Undo"));
     undo_button.set_visible(false);

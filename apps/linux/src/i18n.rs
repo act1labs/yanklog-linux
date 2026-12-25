@@ -167,6 +167,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Profile names can have at most {count} characters.", "Tên hồ sơ có tối đa {count} ký tự."),
     ("Profile renamed", "Đã đổi tên hồ sơ"),
     ("Profiles", "Hồ sơ"),
+    ("Profile: {name}", "Hồ sơ: {name}"),
     ("Protect your backup", "Bảo vệ bản sao lưu"),
     ("Protected local file (Secret Service unavailable)", "Tệp cục bộ được bảo vệ (không thể truy cập Secret Service)"),
     ("Quick Pick", "Chọn nhanh"),
