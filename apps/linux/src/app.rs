@@ -744,7 +744,7 @@ fn build_main_window(
     header.pack_end(&main_menu_button(app));
     let profile_switcher = ProfileSwitcher::new();
     let settings_button = gtk::Button::with_label(tr("Settings"));
-    let pause_button = gtk::Button::with_label(tr("Pause"));
+    let pause_button = gtk::Button::new();
     let pause_options_button = gtk::MenuButton::new();
     pause_options_button.set_icon_name("pan-down-symbolic");
     pause_options_button.set_tooltip_text(Some(tr("Timed pause options")));
@@ -1481,7 +1481,18 @@ fn update_pause_ui(
     monitoring_label: &gtk::Label,
 ) {
     let paused = pause_state.is_paused();
-    pause_button.set_label(if paused { tr("Resume") } else { tr("Pause") });
+    // The icon is what a click does, as in the macOS app.
+    let (icon, action) = if paused {
+        ("media-playback-start-symbolic", tr("Resume Monitoring"))
+    } else {
+        ("media-playback-pause-symbolic", tr("Pause Monitoring"))
+    };
+    // This runs every second; changing the tooltip each time would keep hiding it.
+    if pause_button.icon_name().as_deref() != Some(icon) {
+        pause_button.set_icon_name(icon);
+        pause_button.set_tooltip_text(Some(action));
+        pause_button.update_property(&[gtk::accessible::Property::Label(action)]);
+    }
     monitoring_label.set_text(&pause_state.monitoring_label());
     if paused {
         monitoring_label.add_css_class("paused");

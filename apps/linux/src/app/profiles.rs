@@ -76,12 +76,14 @@ impl ProfileSwitcher {
         let list = ProfileList::load();
         let label = gtk::Label::new(None);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        label.set_max_width_chars(22);
+        label.set_max_width_chars(18);
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        content.append(&gtk::Image::from_icon_name("avatar-default-symbolic"));
+        content.append(&label);
         let menu = gtk::gio::Menu::new();
         let button = gtk::MenuButton::builder()
-            .child(&label)
+            .child(&content)
             .always_show_arrow(true)
-            .tooltip_text(tr("Switch profile"))
             .menu_model(&menu)
             .build();
         let switcher = Self {
@@ -162,8 +164,13 @@ impl ProfileSwitcher {
 
     fn show_list(&self) {
         let list = self.current();
-        self.label
-            .set_text(&trf("Profile: {name}", &[("name", &list.active_name())]));
+        let name = list.active_name();
+        self.label.set_text(name);
+        // The icon stands for the word, so spell it out on hover and for screen readers.
+        let description = trf("Profile: {name}", &[("name", &name)]);
+        self.button.set_tooltip_text(Some(&description));
+        self.button
+            .update_property(&[gtk::accessible::Property::Label(&description)]);
         self.action.set_state(&list.active.to_variant());
 
         let profiles = gtk::gio::Menu::new();
