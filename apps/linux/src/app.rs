@@ -32,9 +32,9 @@ const SOURCE_URL: &str = "https://github.com/act1labs/yanklog-linux";
 const ISSUES_URL: &str = "https://github.com/act1labs/yanklog-linux/issues";
 // Wide enough for the five tabs to sit in the header bar: PreferencesWindow moves them
 // to a bottom bar below 110pt per tab, which is 733px at the default text size. Tall
-// enough for the longest tab to show without scrolling.
+// enough for the longest tab to show without scrolling, screen permitting.
 const SETTINGS_WINDOW_WIDTH: i32 = 744;
-const SETTINGS_WINDOW_HEIGHT: i32 = 560;
+const SETTINGS_WINDOW_HEIGHT: i32 = 680;
 /// Width of the settings column, so it fills the window with a modest margin.
 const SETTINGS_CONTENT_WIDTH: i32 = 680;
 const QUICK_PICKER_WIDTH: i32 = 620;
@@ -71,6 +71,18 @@ const MAIN_WINDOW_NAME: &str = "yanklog-main-window";
 const YANKLOG_CSS: &str = r#"
 @define-color yanklog_green #1F7A3D;
 
+/* Use yanklog's green for switches and focus rings too, not the desktop's accent.
+   libadwaita 1.6 and later read the variables, older versions the named colours. */
+@define-color accent_bg_color #1F7A3D;
+@define-color accent_fg_color white;
+@define-color accent_color @success_color;
+
+:root {
+  --accent-bg-color: #1F7A3D;
+  --accent-fg-color: white;
+  --accent-color: var(--success-color);
+}
+
 window {
   background: @window_bg_color;
   color: @window_fg_color;
@@ -90,13 +102,44 @@ button {
   padding: 0 14px;
   border-radius: 8px;
   color: @window_fg_color;
-  background: @view_bg_color;
+  background: @card_bg_color;
   border: 1px solid @borders;
   box-shadow: none;
 }
 
 button:hover {
+  background-image: image(alpha(@window_fg_color, 0.05));
+}
+
+button:active {
+  background-image: image(alpha(@window_fg_color, 0.1));
+}
+
+/* A number field is one control: a single frame with dividers before - and +. */
+spinbutton {
+  min-height: 32px;
+  border-radius: 8px;
   background: @card_bg_color;
+  border: 1px solid @borders;
+  box-shadow: none;
+}
+
+spinbutton > text {
+  padding-left: 10px;
+}
+
+spinbutton > button,
+spinbutton > button:hover,
+spinbutton > button:active {
+  margin: 0;
+  border: 0;
+  border-left: 1px solid @borders;
+  border-radius: 0;
+  background-color: transparent;
+}
+
+spinbutton > button:last-child {
+  border-radius: 0 7px 7px 0;
 }
 
 button.destructive-action {
@@ -381,7 +424,7 @@ button.filter-toggle {
 }
 
 button.filter-toggle:checked {
-  background: @view_bg_color;
+  background: @card_bg_color;
   color: @window_fg_color;
   font-weight: 600;
 }
@@ -3775,6 +3818,22 @@ fn find_descendant<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<T> {
     None
 }
 
+/// The settings height, reduced on small screens to leave room for the desktop's panels.
+fn settings_window_height() -> i32 {
+    const PANEL_ALLOWANCE: i32 = 80;
+    let smallest_screen = gtk::gdk::Display::default().and_then(|display| {
+        display
+            .monitors()
+            .iter::<gtk::gdk::Monitor>()
+            .flatten()
+            .map(|monitor| monitor.geometry().height())
+            .min()
+    });
+    smallest_screen.map_or(SETTINGS_WINDOW_HEIGHT, |height| {
+        SETTINGS_WINDOW_HEIGHT.min(height - PANEL_ALLOWANCE)
+    })
+}
+
 /// Leaves only the close button in the window's header, on the side the desktop puts it.
 /// Minimize and maximize would take the room the Settings tabs need.
 fn show_only_close_button(window: &adw::PreferencesWindow) {
@@ -3804,7 +3863,7 @@ fn show_preferences_window(app: &adw::Application, profile: &Profile, state: Rc<
     show_only_close_button(&window);
     window.set_application(Some(app));
     window.set_title(Some(tr("Settings")));
-    window.set_default_size(SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT);
+    window.set_default_size(SETTINGS_WINDOW_WIDTH, settings_window_height());
     window.set_search_enabled(false);
     let shared_config = Arc::clone(&state.config);
     let config = shared_config
@@ -3835,6 +3894,10 @@ fn show_preferences_window(app: &adw::Application, profile: &Profile, state: Rc<
         "vi" => 2,
         _ => 0,
     });
+    // Line the two dropdowns up whatever they currently show.
+    let dropdown_widths = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+    dropdown_widths.add_widget(&theme_mode);
+    dropdown_widths.add_widget(&language);
     let retention_days = spin_control(0.0, 3650.0, 1.0, config.retention.max_age_days as f64);
     let min_text_length = spin_control(0.0, 10_000.0, 1.0, config.privacy.min_text_length as f64);
     let max_text_length = spin_control(
