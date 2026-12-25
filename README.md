@@ -3,13 +3,15 @@
 Open-source Linux app and shared Rust core for yanklog.
 
 yanklog keeps a searchable history of the text you copy, in an encrypted database on
-your device. Clipboard content is never sent anywhere. As of 2.5:
+your device. Clipboard content is never sent anywhere. It has:
 
 - **History**: search everything you have copied, grouped into Pinned, Today,
   Yesterday and Earlier. Pin clips, undo deletions, and clear history while keeping
   pinned items.
 - **Quick Pick**: a keyboard-first picker you open from a desktop shortcut, with a
   full-text preview of the highlighted clip.
+- **Profiles**: keep separate histories, for example for work and home, each with its own
+  encryption key and recording rules. Switch from the main window or the tray.
 - **Privacy**: filters skip secret-like values, one-time codes and words you list, and
   history can be capped by size and age. Pause capture for 15 minutes, an hour, until
   tomorrow or indefinitely; a pause survives a restart.
