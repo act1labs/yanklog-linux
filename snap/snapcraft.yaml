@@ -52,10 +52,26 @@ apps:
     slots: [dbus-yanklog]
 
 parts:
+  # The toolchain the Flatpak uses. Without this part the plugin installs the rustup snap,
+  # which crashes on the GNOME SDK's libraries and is then reported as not found.
+  rust-deps:
+    plugin: nil
+    source:
+      - on amd64: https://static.rust-lang.org/dist/rust-1.92.0-x86_64-unknown-linux-gnu.tar.xz
+      - on arm64: https://static.rust-lang.org/dist/rust-1.92.0-aarch64-unknown-linux-gnu.tar.xz
+    source-checksum:
+      - on amd64: sha256/d2ccef59dd9f7439f2c694948069f789a044dc1addcc0803613232af8f88ee0c
+      - on arm64: sha256/3e383f8b4fca710d0600d0c1de97b78281672be2cda6575ecbe1c183a12e3822
+    override-build: |
+      ./install.sh --prefix="$CRAFT_PART_INSTALL/usr" --disable-ldconfig \
+        --components="rustc,cargo,rust-std-$(uname -m)-unknown-linux-gnu"
+    prime: [-*]
+
   yanklog:
+    after: [rust-deps]
     plugin: rust
     source: .
-    rust-channel: "1.92"
+    rust-channel: none
     rust-path: [apps/linux]
     rust-features: [snap]
     build-packages:
