@@ -477,6 +477,54 @@ button.filter-toggle:checked {
   font-size: 12px;
 }
 
+button.profile-menu-row {
+  border: 0;
+  background: transparent;
+  font-weight: 400;
+}
+
+button.profile-menu-row:hover,
+button.profile-menu-row:focus {
+  background: alpha(@window_fg_color, 0.08);
+}
+
+button.profile-choice:checked {
+  background: alpha(@success_color, 0.16);
+  border-color: @success_color;
+}
+
+.profile-color-blue {
+  color: #3584e4;
+}
+
+.profile-color-teal {
+  color: #2190a4;
+}
+
+.profile-color-green {
+  color: #3a944a;
+}
+
+.profile-color-yellow {
+  color: #c88800;
+}
+
+.profile-color-orange {
+  color: #ed5b00;
+}
+
+.profile-color-red {
+  color: #e62d42;
+}
+
+.profile-color-pink {
+  color: #d56199;
+}
+
+.profile-color-purple {
+  color: #b05fd0;
+}
+
 .status-toast {
   color: @success_color;
   font-size: 12px;
@@ -743,7 +791,9 @@ fn build_main_window(
     // Closing the window keeps yanklog running, so quitting must not depend on a tray.
     header.pack_end(&main_menu_button(app));
     let profile_switcher = ProfileSwitcher::new();
-    let settings_button = gtk::Button::with_label(tr("Settings"));
+    let settings_button = gtk::Button::from_icon_name("emblem-system-symbolic");
+    settings_button.set_tooltip_text(Some(tr("Settings")));
+    settings_button.update_property(&[gtk::accessible::Property::Label(tr("Settings"))]);
     let pause_button = gtk::Button::new();
     let pause_options_button = gtk::MenuButton::new();
     pause_options_button.set_icon_name("pan-down-symbolic");
@@ -2049,7 +2099,11 @@ impl ksni::Tray for YanklogTray {
         let profiles = self.profiles.lock().ok().map(|list| list.clone());
         if let Some(profiles) = profiles.filter(|profiles| profiles.items.len() > 1) {
             let selected = profiles.active_index();
-            let (ids, names): (Vec<_>, Vec<_>) = profiles.items.into_iter().unzip();
+            let (ids, names): (Vec<_>, Vec<_>) = profiles
+                .items
+                .into_iter()
+                .map(|item| (item.id, item.name))
+                .unzip();
             items.push(
                 SubMenu {
                     label: tr("Profile").into(),

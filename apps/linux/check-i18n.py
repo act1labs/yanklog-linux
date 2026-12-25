@@ -12,7 +12,7 @@ UI_CALLS = {
     "FileChooserNative::new", "from_strings", "set_name", "show_status",
     "show_error_dialog", "info_row", "preference_page", "preference_group",
     "preference_row", "link_row", "settings_note", "icon_action_button",
-    "show_name_dialog", "profile_dialog",
+    "show_profile_form", "profile_dialog",
     "onboarding_page", "reason",
 }
 TRANSLATION_CALLS = {"tr", "trf", "i18n::backup_error"}
