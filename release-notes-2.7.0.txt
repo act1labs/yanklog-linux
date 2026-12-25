@@ -1,0 +1,6 @@
+## What's New
+- Keep separate histories with profiles, for example for work and home. Each has its own encryption key, recording rules, icon and color.
+- Switch profiles from the main window or the tray, and manage them in Settings > Storage.
+- Pause and Settings are now icon buttons.
+- The main window can be closed while Settings is open.
+- Settings controls look consistent, and switches use yanklog's green.
