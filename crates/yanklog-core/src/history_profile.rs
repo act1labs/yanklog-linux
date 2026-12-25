@@ -12,7 +12,7 @@ use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, Privacy, Retention};
-use crate::profile::Profile;
+use crate::profile::{Platform, Profile};
 
 pub const DEFAULT_HISTORY_PROFILE_ID: &str = "default";
 pub const MAX_HISTORY_PROFILE_NAME_CHARS: usize = 40;
@@ -291,13 +291,13 @@ impl HistoryProfiles {
         let mut profiles = Self::load(profile)?;
         let active = profiles.active_id().to_string();
         let Some(added) = profiles.added.iter_mut().find(|added| added.id == active) else {
-            return config.save_linux_app(profile);
+            return save_shared(config, profile);
         };
         added.rules = RecordingRules::from(config);
 
         let mut shared = config.clone();
         RecordingRules::from(&Config::load(profile).unwrap_or_default()).apply_to(&mut shared);
-        shared.save_linux_app(profile)?;
+        save_shared(&shared, profile)?;
         profiles.save(profile)?;
         Ok(())
     }
@@ -332,6 +332,15 @@ impl HistoryProfiles {
     }
 }
 
+/// Linux leaves the shortcut and polling settings out of its file because the desktop
+/// owns them. The other apps handle those themselves and need them saved.
+fn save_shared(config: &Config, profile: &Profile) -> Result<(), Box<dyn std::error::Error>> {
+    match profile.platform {
+        Platform::Linux => config.save_linux_app(profile),
+        Platform::MacOS | Platform::Windows => config.save(profile),
+    }
+}
+
 fn is_valid_id(id: &str) -> bool {
     id.len() == 16 && id.chars().all(|character| character.is_ascii_hexdigit())
 }
@@ -339,36 +348,22 @@ fn is_valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Database, Platform};
-    use std::sync::{Mutex, MutexGuard};
+    use crate::profile::test_home::TestHome as Home;
+    use crate::Database;
 
-    /// Points the config and data folders at a fresh temporary home. Tests share the
-    /// process environment, so they take turns.
-    struct TestHome {
-        dir: PathBuf,
-        profile: Profile,
-        _turn: MutexGuard<'static, ()>,
+    struct TestHome(Home);
+
+    impl std::ops::Deref for TestHome {
+        type Target = Home;
+
+        fn deref(&self) -> &Home {
+            &self.0
+        }
     }
 
     impl TestHome {
         fn new() -> Self {
-            static TURN: Mutex<()> = Mutex::new(());
-            let turn = TURN.lock().unwrap_or_else(|error| error.into_inner());
-            let dir = std::env::temp_dir()
-                .join(format!("yanklog-profiles-{:016x}", rand::random::<u64>()));
-            fs::create_dir_all(&dir).unwrap();
-            // macOS derives both folders from HOME, Linux prefers the XDG variables.
-            std::env::set_var("HOME", &dir);
-            std::env::set_var("XDG_CONFIG_HOME", dir.join("config"));
-            std::env::set_var("XDG_DATA_HOME", dir.join("data"));
-            let profile = Profile::new(Platform::Linux, false);
-            assert!(profile.data_dir().starts_with(&dir));
-            assert!(profile.config_path().starts_with(&dir));
-            Self {
-                dir,
-                profile,
-                _turn: turn,
-            }
+            Self(Home::new(Platform::Linux))
         }
 
         fn load(&self) -> HistoryProfiles {
@@ -379,12 +374,6 @@ mod tests {
             let config = HistoryProfiles::load_config(&self.profile);
             HistoryProfiles::create(&self.profile, name, Default::default(), (&config).into())
                 .unwrap()
-        }
-    }
-
-    impl Drop for TestHome {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.dir);
         }
     }
 

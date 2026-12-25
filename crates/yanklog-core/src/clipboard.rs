@@ -32,8 +32,15 @@ impl ClipboardMonitor {
     }
 
     pub fn check_for_changes(&self) -> Option<String> {
+        let sequence = platform::sequence();
+        if platform::is_private() {
+            return None;
+        }
         let mut clipboard = Clipboard::new().ok()?;
         let text = clipboard.get_text().ok()?;
+        if platform::sequence() != sequence {
+            return None;
+        }
         self.observe(&text).then_some(text)
     }
 
@@ -49,6 +56,11 @@ impl ClipboardMonitor {
     }
 
     fn read_clipboard(&self, save_images: bool, report: bool) -> Option<ClipboardContent> {
+        let sequence = platform::sequence();
+        if platform::is_private() {
+            self.forget_last_content();
+            return None;
+        }
         let mut owner = self.clipboard_owner.lock().ok()?;
         let mut temporary;
         let clipboard = match owner.as_mut() {
@@ -58,7 +70,12 @@ impl ClipboardMonitor {
                 &mut temporary
             }
         };
-        match clipboard.get_text() {
+        let text = clipboard.get_text();
+        // A newer copy may be private and was not checked. Its own change is read next.
+        if platform::sequence() != sequence {
+            return None;
+        }
+        match text {
             Ok(text) if !text.is_empty() => {
                 let changed = self.observe(&text);
                 return (changed && report).then_some(ClipboardContent::Text(text));
@@ -67,7 +84,11 @@ impl ClipboardMonitor {
             Err(_) => return None,
         }
         if save_images {
-            match clipboard.get_image() {
+            let image = clipboard.get_image();
+            if platform::sequence() != sequence {
+                return None;
+            }
+            match image {
                 Ok(image) => {
                     let changed =
                         self.observe_content(SeenContent::Image(pixel_fingerprint(&image)));
@@ -81,10 +102,14 @@ impl ClipboardMonitor {
                 Err(_) => return None,
             }
         }
+        self.forget_last_content();
+        None
+    }
+
+    fn forget_last_content(&self) {
         if let Ok(mut last) = self.last_content.lock() {
             *last = None;
         }
-        None
     }
 
     pub fn update_last_content(&self, content: &str) {
@@ -175,6 +200,55 @@ fn encode_png(image: &ImageData<'_>) -> Option<Vec<u8>> {
         )
         .ok()?;
     (png.len() <= MAX_IMAGE_BYTES).then_some(png)
+}
+
+/// Windows apps mark copies that clipboard managers must not keep, such as passwords,
+/// with extra clipboard formats.
+/// https://learn.microsoft.com/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats
+#[cfg(windows)]
+mod platform {
+    use clipboard_win::{is_format_avail, raw, register_format, seq_num, Clipboard};
+
+    /// Changes with every copy, which tells whether two reads saw the same one.
+    pub fn sequence() -> Option<u32> {
+        seq_num().map(Into::into)
+    }
+
+    pub fn is_private() -> bool {
+        let available = |name| {
+            register_format(name)
+                .map(u32::from)
+                .filter(|&format| is_format_avail(format))
+        };
+        if available("ExcludeClipboardContentFromMonitorProcessing").is_some()
+            || available("Clipboard Viewer Ignore").is_some()
+        {
+            return true;
+        }
+        // This one holds a number: zero keeps the copy out of clipboard histories.
+        available("CanIncludeInClipboardHistory").is_some_and(|format| !allows_history(format))
+    }
+
+    /// An unreadable answer counts as a refusal.
+    fn allows_history(format: u32) -> bool {
+        let Ok(_open) = Clipboard::new_attempts(10) else {
+            return false;
+        };
+        let mut value = Vec::new();
+        raw::get_vec(format, &mut value).is_ok() && value.iter().take(4).any(|&byte| byte != 0)
+    }
+}
+
+/// The macOS and Linux apps check their own password-manager hints.
+#[cfg(not(windows))]
+mod platform {
+    pub fn sequence() -> Option<u32> {
+        None
+    }
+
+    pub fn is_private() -> bool {
+        false
+    }
 }
 
 /// Whether arboard can reach the system clipboard. On GNOME Wayland without X11

@@ -11,6 +11,7 @@ These paths are licensed under the MIT License in `LICENSES/MIT.txt`:
 - `assets/`
 - `com.yanklog.app.desktop`
 - `.github/workflows/build-appimages.yml`
+- `.github/workflows/windows-core.yml`
 - `build-appimage.sh`
 - `install.sh`
 - `uninstall.sh`

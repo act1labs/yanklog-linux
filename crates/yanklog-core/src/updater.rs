@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use crate::profile::{Platform, Profile};
 
 const DEFAULT_GITHUB_REPO: &str = "act1labs/yanklog-linux";
-const DEFAULT_MACOS_BASE_URL: &str = "https://downloads.yanklog.com/macos";
+const DEFAULT_DOWNLOADS_ROOT_URL: &str = "https://downloads.yanklog.com";
 
 pub fn check_for_update(
     profile: &Profile,
@@ -16,7 +16,8 @@ pub fn check_for_update(
         return Ok(None);
     }
 
-    // Linux releases are published on GitHub; macOS direct builds on the downloads server.
+    // Linux releases are published on GitHub; macOS and Windows direct
+    // builds on the downloads server.
     let latest_version = match profile.platform {
         Platform::Linux => {
             let url = format!(
@@ -35,6 +36,10 @@ pub fn check_for_update(
             let url = format!("{}/latest-macos-version.txt", macos_base_url());
             sanitize_version(&download_text(&url)?)?
         }
+        Platform::Windows => {
+            let url = format!("{}/latest-windows-version.txt", windows_base_url());
+            sanitize_version(&download_text(&url)?)?
+        }
     };
 
     if is_newer_version(&latest_version, current_version) {
@@ -48,14 +53,15 @@ pub fn release_notes(profile: &Profile, version: &str) -> Result<Option<String>,
     let version = sanitize_version(version)?;
     match profile.platform {
         Platform::Linux => github_release_notes(&version),
-        Platform::MacOS => {
-            let url = format!("{}/release-notes-{}.txt", macos_base_url(), version);
-            match download_text(&url) {
-                Ok(notes) if !notes.trim().is_empty() => Ok(Some(notes.trim().to_string())),
-                Ok(_) | Err(_) => Ok(None),
-            }
-        }
+        Platform::MacOS => Ok(hosted_release_notes(&macos_base_url(), &version)),
+        Platform::Windows => Ok(hosted_release_notes(&windows_base_url(), &version)),
     }
+}
+
+fn hosted_release_notes(base_url: &str, version: &str) -> Option<String> {
+    let notes = download_text(&format!("{base_url}/release-notes-{version}.txt")).ok()?;
+    let notes = notes.trim();
+    (!notes.is_empty()).then(|| notes.to_string())
 }
 
 fn github_release_notes(version: &str) -> Result<Option<String>, String> {
@@ -89,13 +95,20 @@ fn github_repo() -> String {
 
 /// Matches the base URL the macOS installer script downloads from.
 fn macos_base_url() -> String {
-    if let Ok(base_url) = env::var("YANKLOG_MACOS_BASE_URL") {
+    hosted_base_url("YANKLOG_MACOS_BASE_URL", "macos")
+}
+
+fn windows_base_url() -> String {
+    hosted_base_url("YANKLOG_WINDOWS_BASE_URL", "windows")
+}
+
+fn hosted_base_url(variable: &str, folder: &str) -> String {
+    if let Ok(base_url) = env::var(variable) {
         return base_url.trim_end_matches('/').to_string();
     }
-    match env::var("YANKLOG_DOWNLOADS_ROOT_URL") {
-        Ok(root) => format!("{}/macos", root.trim_end_matches('/')),
-        Err(_) => DEFAULT_MACOS_BASE_URL.to_string(),
-    }
+    let root = env::var("YANKLOG_DOWNLOADS_ROOT_URL")
+        .unwrap_or_else(|_| DEFAULT_DOWNLOADS_ROOT_URL.to_string());
+    format!("{}/{folder}", root.trim_end_matches('/'))
 }
 
 pub fn install_update(
@@ -105,6 +118,10 @@ pub fn install_update(
 ) -> Result<String, String> {
     if profile.dev {
         return Err("Updates are disabled for yanklog dev builds.".to_string());
+    }
+
+    if profile.platform == Platform::Windows {
+        return Err("Install Windows updates from the Microsoft Store or yanklog.com.".to_string());
     }
 
     let version = sanitize_version(version)?;
@@ -129,6 +146,7 @@ pub fn install_update(
         Platform::MacOS => {
             command.arg("--no-launch");
         }
+        Platform::Windows => unreachable!("rejected above"),
     }
 
     let mut child = command
@@ -189,7 +207,12 @@ fn sanitize_version(version: &str) -> Result<String, String> {
 }
 
 fn download_text(url: &str) -> Result<String, String> {
-    let output = if command_exists("curl") {
+    let output = if cfg!(windows) {
+        windows_curl()
+            .args(["-fsSL", url])
+            .output()
+            .map_err(|err| format!("Failed to run curl: {err}"))?
+    } else if command_exists("curl") {
         Command::new("curl")
             .args(["-fsSL", url])
             .output()
@@ -214,6 +237,21 @@ fn download_text(url: &str) -> Result<String, String> {
         String::from_utf8(output.stdout)
             .map_err(|err| format!("Invalid UTF-8 response from {url}: {err}"))
     }
+}
+
+/// The curl that ships with Windows, by full path so that no other program is run.
+fn windows_curl() -> Command {
+    let system_root = env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    #[allow(unused_mut)]
+    let mut command = Command::new(PathBuf::from(system_root).join("System32").join("curl.exe"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Otherwise a console window flashes on every check.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
 
 fn is_newer_version(latest: &str, current: &str) -> bool {

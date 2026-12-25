@@ -6,7 +6,7 @@ mod history_profile;
 mod profile;
 mod updater;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub use clipboard::{
     copy_to_clipboard, system_clipboard_available, ClipboardContent, ClipboardMonitor,
@@ -43,6 +43,14 @@ impl From<rusqlite::Error> for YanklogError {
 
 impl From<Box<dyn std::error::Error>> for YanklogError {
     fn from(value: Box<dyn std::error::Error>) -> Self {
+        Self::Message {
+            message: value.to_string(),
+        }
+    }
+}
+
+impl From<HistoryProfileError> for YanklogError {
+    fn from(value: HistoryProfileError) -> Self {
         Self::Message {
             message: value.to_string(),
         }
@@ -106,6 +114,23 @@ pub struct ConfigRecord {
     pub ignored_patterns: Vec<String>,
     pub theme: String,
     pub launch_at_startup: bool,
+    /// `None` leaves the saved value as it is.
+    #[uniffi(default = None)]
+    pub save_images: Option<bool>,
+    /// `None` leaves the saved value as it is.
+    #[uniffi(default = None)]
+    pub language: Option<String>,
+}
+
+/// A history the user can switch to. See [`HistoryProfiles`].
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct HistoryProfileRecord {
+    pub id: String,
+    /// `None` for the default profile until the user renames it.
+    pub name: Option<String>,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    pub is_active: bool,
 }
 
 impl From<Config> for ConfigRecord {
@@ -125,13 +150,15 @@ impl From<Config> for ConfigRecord {
             ignored_patterns: config.privacy.ignored_patterns,
             theme: config.theme.as_str().to_string(),
             launch_at_startup: config.launch_at_startup,
+            save_images: Some(config.save_images),
+            language: Some(config.language),
         }
     }
 }
 
 impl ConfigRecord {
-    fn into_config(self, platform: &str, dev: bool) -> Result<Config, YanklogError> {
-        let mut config = Config::load(&profile_from_parts(platform, dev)?).unwrap_or_default();
+    fn into_config(self, profile: &Profile) -> Config {
+        let mut config = HistoryProfiles::load_config(profile);
         config.max_history_size = self.max_history_size as usize;
         config.max_preview_length = self.max_preview_length as usize;
         config.poll_interval_ms = self.poll_interval_ms;
@@ -146,29 +173,94 @@ impl ConfigRecord {
         config.privacy.ignored_patterns = self.ignored_patterns;
         config.theme = ThemePreference::from(self.theme.as_str());
         config.launch_at_startup = self.launch_at_startup;
-        Ok(config)
+        if let Some(save_images) = self.save_images {
+            config.save_images = save_images;
+        }
+        if let Some(language) = self.language {
+            config.language = language;
+        }
+        config
     }
 }
 
 #[derive(uniffi::Object)]
 pub struct YanklogStore {
     profile: Profile,
-    database: Arc<Mutex<Database>>,
+    /// `None` when each history keeps its key in a file next to it.
+    database_key: Option<String>,
+    // Lock this before reading the settings: switching profiles replaces both.
+    database: Mutex<Database>,
     monitor: ClipboardMonitor,
+    startup_problem: Option<String>,
+}
+
+impl YanklogStore {
+    /// Opens the active history profile. If only that one fails, opens the default
+    /// profile and keeps the reason in `startup_problem`.
+    fn open(profile: Profile, database_key: Option<String>) -> Result<Arc<Self>, YanklogError> {
+        let open = |id: &str| open_history(&profile, id, database_key.as_deref());
+        let (database, startup_problem) = match HistoryProfiles::load(&profile) {
+            Err(error) => (open(DEFAULT_HISTORY_PROFILE_ID)?, Some(error.to_string())),
+            Ok(profiles) => match (open(profiles.active_id()), profiles.active_id()) {
+                (Ok(database), _) => (database, None),
+                (Err(error), DEFAULT_HISTORY_PROFILE_ID) => return Err(error),
+                (Err(error), _) => {
+                    let database = open(DEFAULT_HISTORY_PROFILE_ID)?;
+                    HistoryProfiles::set_active(&profile, DEFAULT_HISTORY_PROFILE_ID)?;
+                    (database, Some(error.to_string()))
+                }
+            },
+        };
+        let config = HistoryProfiles::load_config(&profile);
+        Ok(Arc::new(Self {
+            profile,
+            database_key,
+            database: Mutex::new(database),
+            monitor: ClipboardMonitor::new(config.poll_interval_ms),
+            startup_problem,
+        }))
+    }
+
+    fn database(&self) -> Result<MutexGuard<'_, Database>, YanklogError> {
+        self.database.lock().map_err(|_| YanklogError::Message {
+            message: "Database lock was poisoned.".to_string(),
+        })
+    }
+
+    /// Stores a copy unless the settings reject it, then applies the history limits.
+    fn capture(&self, content: ClipboardContent) -> Result<bool, YanklogError> {
+        let database = self.database()?;
+        let config = HistoryProfiles::load_config(&self.profile);
+        match content {
+            ClipboardContent::Text(text) if !config.should_ignore_clipboard(&text) => {
+                database.insert_entry(&text, "text")?
+            }
+            ClipboardContent::Image(png) if config.save_images && png.len() <= MAX_IMAGE_BYTES => {
+                database.insert_image(&png)?
+            }
+            _ => return Ok(false),
+        };
+        if config.max_history_size > 0 {
+            database.prune_old_entries(config.max_history_size)?;
+        }
+        database.clear_older_than_days(config.retention.max_age_days)?;
+        Ok(true)
+    }
+}
+
+fn open_history(profile: &Profile, id: &str, key: Option<&str>) -> Result<Database, YanklogError> {
+    let data_dir = HistoryProfiles::data_dir(profile, id);
+    Ok(match key {
+        Some(key) => Database::open_at_with_key(data_dir, key)?,
+        None => Database::open_at(data_dir)?,
+    })
 }
 
 #[uniffi::export]
 impl YanklogStore {
     #[uniffi::constructor]
     pub fn new(platform: String, dev: bool) -> Result<Arc<Self>, YanklogError> {
-        let profile = profile_from_parts(&platform, dev)?;
-        let database = Database::open(profile.clone())?;
-        let config = Config::load(&profile).unwrap_or_default();
-        Ok(Arc::new(Self {
-            profile,
-            database: Arc::new(Mutex::new(database)),
-            monitor: ClipboardMonitor::new(config.poll_interval_ms),
-        }))
+        Self::open(profile_from_parts(&platform, dev)?, None)
     }
 
     #[uniffi::constructor]
@@ -177,23 +269,146 @@ impl YanklogStore {
         dev: bool,
         database_key: String,
     ) -> Result<Arc<Self>, YanklogError> {
-        if database_key.len() != 64
-            || !database_key
-                .chars()
-                .all(|character| character.is_ascii_hexdigit())
-        {
+        if !Database::is_valid_encryption_key(&database_key) {
             return Err(YanklogError::Message {
                 message: "The database encryption key is invalid.".to_string(),
             });
         }
-        let profile = profile_from_parts(&platform, dev)?;
-        let database = Database::open_with_key(profile.clone(), &database_key)?;
-        let config = Config::load(&profile).unwrap_or_default();
-        Ok(Arc::new(Self {
-            profile,
-            database: Arc::new(Mutex::new(database)),
-            monitor: ClipboardMonitor::new(config.poll_interval_ms),
-        }))
+        Self::open(profile_from_parts(&platform, dev)?, Some(database_key))
+    }
+
+    /// Why the active history profile could not be opened at startup, if the default
+    /// one was opened instead.
+    pub fn startup_problem(&self) -> Option<String> {
+        self.startup_problem.clone()
+    }
+
+    /// Every history profile, the default one first.
+    pub fn list_history_profiles(&self) -> Result<Vec<HistoryProfileRecord>, YanklogError> {
+        let profiles = HistoryProfiles::load(&self.profile)?;
+        let record = |id: &str, name: Option<&str>, look: &ProfileLook| HistoryProfileRecord {
+            id: id.to_string(),
+            name: name.map(str::to_string),
+            icon: look.icon.clone(),
+            color: look.color.clone(),
+            is_active: id == profiles.active_id(),
+        };
+        let default = record(
+            DEFAULT_HISTORY_PROFILE_ID,
+            profiles.default_name(),
+            profiles.default_look(),
+        );
+        let added = profiles
+            .added()
+            .iter()
+            .map(|added| record(&added.id, Some(&added.name), &added.look));
+        Ok(std::iter::once(default).chain(added).collect())
+    }
+
+    /// Adds a profile that starts with the current recording rules, and returns its id.
+    pub fn create_history_profile(
+        &self,
+        name: String,
+        icon: Option<String>,
+        color: Option<String>,
+    ) -> Result<String, YanklogError> {
+        let _database = self.database()?;
+        let rules = RecordingRules::from(&HistoryProfiles::load_config(&self.profile));
+        let look = ProfileLook { icon, color };
+        Ok(HistoryProfiles::create(&self.profile, &name, look, rules)?)
+    }
+
+    /// Changes a profile's look, and its name if one is given.
+    pub fn edit_history_profile(
+        &self,
+        id: String,
+        name: Option<String>,
+        icon: Option<String>,
+        color: Option<String>,
+    ) -> Result<(), YanklogError> {
+        let _database = self.database()?;
+        let look = ProfileLook { icon, color };
+        Ok(HistoryProfiles::edit(
+            &self.profile,
+            &id,
+            name.as_deref(),
+            look,
+        )?)
+    }
+
+    /// Deletes an added profile together with its history. The active one is refused.
+    pub fn delete_history_profile(&self, id: String) -> Result<(), YanklogError> {
+        let _database = self.database()?;
+        Ok(HistoryProfiles::delete(&self.profile, &id)?)
+    }
+
+    /// Switches to another history. Reload the settings afterwards, since each profile
+    /// has its own recording rules.
+    pub fn switch_history_profile(&self, id: String) -> Result<(), YanklogError> {
+        let mut database = self.database()?;
+        if !HistoryProfiles::load(&self.profile)?.contains(&id) {
+            return Err(HistoryProfileError::NotFound.into());
+        }
+        let next = open_history(&self.profile, &id, self.database_key.as_deref())?;
+        HistoryProfiles::set_active(&self.profile, &id)?;
+        *database = next;
+        Ok(())
+    }
+
+    /// Reads the clipboard and stores a new copy, text or image, if the settings allow
+    /// it. Returns whether something was stored.
+    pub fn capture_clipboard(&self) -> Result<bool, YanklogError> {
+        let save_images = HistoryProfiles::load_config(&self.profile).save_images;
+        match self.monitor.poll(save_images) {
+            Some(content) => self.capture(content),
+            None => Ok(false),
+        }
+    }
+
+    /// Notes the current clipboard content without storing it, so that a copy made
+    /// while monitoring is paused is not picked up later.
+    pub fn skip_clipboard(&self) {
+        let save_images = HistoryProfiles::load_config(&self.profile).save_images;
+        self.monitor.mark_current_as_seen(save_images);
+    }
+
+    /// Stores a copied PNG unless images are turned off or it is too large.
+    pub fn capture_image(&self, png: Vec<u8>) -> Result<bool, YanklogError> {
+        self.capture(ClipboardContent::Image(png))
+    }
+
+    /// Puts a stored image back on the clipboard.
+    pub fn copy_image(&self, id: i64) -> Result<(), YanklogError> {
+        let png = self
+            .database()?
+            .get_entry(id)?
+            .and_then(|entry| entry.image_data)
+            .ok_or_else(|| YanklogError::Message {
+                message: "The image is no longer in the history.".to_string(),
+            })?;
+        if !self.monitor.copy_png(&png) {
+            return Err(YanklogError::Message {
+                message: "Could not copy the image.".to_string(),
+            });
+        }
+        // The clipboard may hand the pixels back slightly changed.
+        self.monitor.mark_current_as_seen(true);
+        Ok(())
+    }
+
+    /// History for the quick picker, where pins never hide every recent entry.
+    pub fn quick_pick_entries(
+        &self,
+        limit: u64,
+        pinned_only: bool,
+    ) -> Result<Vec<ClipboardEntryRecord>, YanklogError> {
+        let entries = self
+            .database()?
+            .get_quick_pick_history(limit as usize, pinned_only)?;
+        Ok(entries
+            .into_iter()
+            .map(ClipboardEntryRecord::from)
+            .collect())
     }
 
     pub fn list_entries(
@@ -286,19 +501,7 @@ impl YanklogStore {
     /// Stores copied text unless the privacy rules reject it, then applies the
     /// history limit and retention settings. Returns whether the text was stored.
     pub fn capture_text(&self, content: String) -> Result<bool, YanklogError> {
-        let config = Config::load(&self.profile).unwrap_or_default();
-        if config.should_ignore_clipboard(&content) {
-            return Ok(false);
-        }
-        let database = self.database.lock().map_err(|_| YanklogError::Message {
-            message: "Database lock was poisoned.".to_string(),
-        })?;
-        database.insert_entry(&content, "text")?;
-        if config.max_history_size > 0 {
-            database.prune_old_entries(config.max_history_size)?;
-        }
-        database.clear_older_than_days(config.retention.max_age_days)?;
-        Ok(true)
+        self.capture(ClipboardContent::Text(content))
     }
 
     pub fn delete_entry(&self, id: i64) -> Result<(), YanklogError> {
@@ -404,7 +607,7 @@ impl YanklogStore {
             });
         }
         let count = entries.len() as u64;
-        let config = include_settings.then(|| Config::load(&self.profile).unwrap_or_default());
+        let config = include_settings.then(|| HistoryProfiles::load_config(&self.profile));
         backup::write_encrypted(std::path::Path::new(&path), &password, entries, config)
             .map_err(|message| YanklogError::Message { message })?;
         Ok(count)
@@ -446,7 +649,7 @@ impl YanklogStore {
         }
         if include_settings {
             if let Some(config) = backup.config {
-                config.save(&self.profile)?;
+                HistoryProfiles::save_config(&self.profile, &config)?;
             }
         }
         Ok(count)
@@ -475,13 +678,12 @@ impl YanklogStore {
     }
 
     pub fn load_config(&self) -> ConfigRecord {
-        Config::load(&self.profile).unwrap_or_default().into()
+        HistoryProfiles::load_config(&self.profile).into()
     }
 
     pub fn save_config(&self, config: ConfigRecord) -> Result<(), YanklogError> {
-        config
-            .into_config(self.profile.platform_name(), self.profile.dev)?
-            .save(&self.profile)?;
+        let _database = self.database()?;
+        HistoryProfiles::save_config(&self.profile, &config.into_config(&self.profile))?;
         Ok(())
     }
 
@@ -548,6 +750,7 @@ fn profile_from_parts(platform: &str, dev: bool) -> Result<Profile, YanklogError
     let platform = match platform {
         "linux" => Platform::Linux,
         "macos" => Platform::MacOS,
+        "windows" => Platform::Windows,
         other => {
             return Err(YanklogError::Message {
                 message: format!("Unsupported platform: {other}"),
@@ -558,3 +761,112 @@ fn profile_from_parts(platform: &str, dev: bool) -> Result<Profile, YanklogError
 }
 
 uniffi::setup_scaffolding!();
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::test_home::TestHome;
+
+    fn open(platform: &str) -> Arc<YanklogStore> {
+        YanklogStore::new_with_database_key(platform.to_string(), false, "ab".repeat(32)).unwrap()
+    }
+
+    fn contents(store: &YanklogStore) -> Vec<String> {
+        let entries = store.list_entries(None).unwrap();
+        entries.into_iter().map(|entry| entry.content).collect()
+    }
+
+    #[test]
+    fn windows_store_keeps_the_shortcut_and_unsent_settings() {
+        let _home = TestHome::new(Platform::Windows);
+        let store = open("windows");
+        let mut config = store.load_config();
+        config.quick_pick_shortcut = "Ctrl+Alt+V".to_string();
+        config.save_images = Some(false);
+        config.language = Some("de".to_string());
+        store.save_config(config.clone()).unwrap();
+
+        // A frontend that does not know the newer settings must not reset them.
+        config.save_images = None;
+        config.language = None;
+        store.save_config(config).unwrap();
+
+        let saved = open("windows").load_config();
+        assert_eq!(saved.quick_pick_shortcut, "Ctrl+Alt+V");
+        assert_eq!(saved.save_images, Some(false));
+        assert_eq!(saved.language.as_deref(), Some("de"));
+    }
+
+    #[test]
+    fn store_switches_between_separate_histories() {
+        let _home = TestHome::new(Platform::Windows);
+        let store = open("windows");
+        store.capture_text("personal".to_string()).unwrap();
+        let work = store
+            .create_history_profile("Work".to_string(), Some("terminal".to_string()), None)
+            .unwrap();
+
+        store.switch_history_profile(work.clone()).unwrap();
+        assert!(contents(&store).is_empty());
+        store.capture_text("meeting".to_string()).unwrap();
+        let mut config = store.load_config();
+        config.max_text_length = 3;
+        store.save_config(config).unwrap();
+        assert!(!store.capture_text("too long".to_string()).unwrap());
+
+        let reopened = open("windows");
+        assert_eq!(contents(&reopened), ["meeting"]);
+        assert_eq!(reopened.startup_problem(), None);
+        assert!(reopened.delete_history_profile(work.clone()).is_err());
+
+        reopened
+            .switch_history_profile(DEFAULT_HISTORY_PROFILE_ID.to_string())
+            .unwrap();
+        assert_eq!(contents(&reopened), ["personal"]);
+        assert_eq!(reopened.load_config().max_text_length, 0);
+        let profiles = reopened.list_history_profiles().unwrap();
+        assert_eq!(profiles[1].icon.as_deref(), Some("terminal"));
+        assert!(profiles[0].is_active && !profiles[1].is_active);
+
+        drop(store);
+        reopened.delete_history_profile(work.clone()).unwrap();
+        assert!(reopened.switch_history_profile(work).is_err());
+        assert_eq!(contents(&reopened), ["personal"]);
+    }
+
+    #[test]
+    fn an_unreadable_profile_opens_the_default_history() {
+        let home = TestHome::new(Platform::Windows);
+        let store = open("windows");
+        store.capture_text("personal".to_string()).unwrap();
+        let work = store
+            .create_history_profile("Work".to_string(), None, None)
+            .unwrap();
+        store.switch_history_profile(work.clone()).unwrap();
+        drop(store);
+        let database = HistoryProfiles::data_dir(&home.profile, &work).join("history.db");
+        std::fs::write(database, vec![7_u8; 8192]).unwrap();
+
+        let store = open("windows");
+        assert!(store.startup_problem().is_some());
+        assert_eq!(contents(&store), ["personal"]);
+        assert!(store.list_history_profiles().unwrap()[0].is_active);
+    }
+
+    #[test]
+    fn images_are_stored_only_when_enabled() {
+        let _home = TestHome::new(Platform::Windows);
+        let store = open("windows");
+        let png = clipboard::test_png();
+        assert!(store.capture_image(png.clone()).unwrap());
+        let entry = &store.quick_pick_entries(5, false).unwrap()[0];
+        assert_eq!((entry.image_width, entry.image_height), (Some(2), Some(1)));
+        let full = store.get_entry(entry.id).unwrap().unwrap();
+        assert_eq!(full.image_data, Some(png.clone()));
+
+        let mut config = store.load_config();
+        config.save_images = Some(false);
+        store.save_config(config).unwrap();
+        assert!(!store.capture_image(png).unwrap());
+    }
+}
