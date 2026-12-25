@@ -32,16 +32,16 @@ const ICONS: &[(&str, &str, &str)] = &[
     ("lock", "system-lock-screen-symbolic", "Lock"),
 ];
 
-/// `(id, label)`. Each has a `profile-color-*` class in the stylesheet.
-const COLORS: &[(&str, &str)] = &[
-    ("blue", "Blue"),
-    ("teal", "Teal"),
-    ("green", "Green"),
-    ("yellow", "Yellow"),
-    ("orange", "Orange"),
-    ("red", "Red"),
-    ("pink", "Pink"),
-    ("purple", "Purple"),
+/// `(id, label, color)`.
+const COLORS: &[(&str, &str, &str)] = &[
+    ("blue", "Blue", "#3584e4"),
+    ("teal", "Teal", "#2190a4"),
+    ("green", "Green", "#3a944a"),
+    ("yellow", "Yellow", "#c88800"),
+    ("orange", "Orange", "#ed5b00"),
+    ("red", "Red", "#e62d42"),
+    ("pink", "Pink", "#d56199"),
+    ("purple", "Purple", "#b05fd0"),
 ];
 
 fn icon_name(look: &ProfileLook) -> &'static str {
@@ -55,13 +55,48 @@ fn icon_name(look: &ProfileLook) -> &'static str {
 fn color_id(look: &ProfileLook) -> Option<&'static str> {
     COLORS
         .iter()
-        .map(|(id, _)| *id)
+        .map(|(id, ..)| *id)
         .find(|id| Some(*id) == look.color.as_deref())
+}
+
+/// A class for each color, and the active profile's one for the parts that follow it.
+fn color_css(active: &ProfileLook) -> String {
+    let mut css = String::new();
+    for (id, _, color) in COLORS {
+        css += &format!(".profile-color-{id} {{ color: {color}; }}\n");
+        if Some(*id) == color_id(active) {
+            // Text needs more contrast: darker on light themes, lighter on dark ones.
+            css += &format!(
+                "@define-color profile_color {color};\n\
+                 @define-color profile_text_color mix({color}, @window_fg_color, 0.3);\n"
+            );
+        }
+    }
+    css
+}
+
+/// Colors the app's windows after the active profile.
+pub(super) fn show_profile_color(list: &ProfileList) {
+    thread_local! {
+        static PROVIDER: gtk::CssProvider = {
+            let provider = gtk::CssProvider::new();
+            if let Some(display) = gtk::gdk::Display::default() {
+                // Above the app's stylesheet, whose defaults this replaces.
+                gtk::style_context_add_provider_for_display(
+                    &display,
+                    &provider,
+                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+                );
+            }
+            provider
+        };
+    }
+    PROVIDER.with(|provider| provider.load_from_data(&color_css(&list.active_item().look)));
 }
 
 fn show_look(image: &gtk::Image, look: &ProfileLook) {
     image.set_icon_name(Some(icon_name(look)));
-    for (id, _) in COLORS {
+    for (id, ..) in COLORS {
         image.remove_css_class(&format!("profile-color-{id}"));
     }
     if let Some(color) = color_id(look) {
@@ -247,6 +282,7 @@ impl ProfileSwitcher {
     fn show_list(&self) {
         let list = self.current();
         let active = list.active_item();
+        show_profile_color(&list);
         show_look(&self.icon, &active.look);
         self.label.set_text(&active.name);
         // The icon stands for the word, so spell it out on hover and for screen readers.
@@ -603,7 +639,7 @@ impl ProfileForm {
         let none = gtk::Image::from_icon_name("action-unavailable-symbolic");
         let colors = choices(
             std::iter::once((none, tr("No color"), shown_color.is_none())).chain(
-                COLORS.iter().map(|(id, label)| {
+                COLORS.iter().map(|(id, label, _)| {
                     let swatch = gtk::Image::from_icon_name("media-record-symbolic");
                     swatch.add_css_class(&format!("profile-color-{id}"));
                     (swatch, tr(label), Some(*id) == shown_color)
@@ -830,16 +866,23 @@ mod tests {
     }
 
     #[test]
-    fn every_look_has_a_translation_and_style() {
+    fn every_look_has_a_translation() {
         let labels = ICONS.iter().map(|icon| icon.2);
         for label in labels.chain(COLORS.iter().map(|color| color.1)) {
             assert!(i18n::has_translation(label), "{label}");
         }
-        for (id, _) in COLORS {
-            assert!(
-                YANKLOG_CSS.contains(&format!(".profile-color-{id} ")),
-                "{id}"
-            );
-        }
+    }
+
+    #[test]
+    fn only_a_chosen_color_replaces_the_usual_green() {
+        let css = |color: Option<&str>| {
+            color_css(&ProfileLook {
+                icon: None,
+                color: color.map(str::to_string),
+            })
+        };
+        assert!(css(Some("red")).contains("profile_color #e62d42;"));
+        assert!(!css(None).contains("@define-color"));
+        assert!(!css(Some("newer")).contains("@define-color"));
     }
 }

@@ -26,7 +26,8 @@ use crate::logic::{
     truncate_preview, PauseState, SecretHint,
 };
 use profiles::{
-    menu_label, open_active_profile, profiles_group, switch_profile, ProfileList, ProfileSwitcher,
+    menu_label, open_active_profile, profiles_group, show_profile_color, switch_profile,
+    ProfileList, ProfileSwitcher,
 };
 
 const DIRECT_APP_ID: &str = "com.yanklog.app";
@@ -79,6 +80,11 @@ const STORAGE_PAGE_NAME: &str = "storage";
 
 const YANKLOG_CSS: &str = r#"
 @define-color yanklog_green #1F7A3D;
+
+/* The selected Settings tab and the status pill. The active profile's color replaces
+   these, see `show_profile_color`. */
+@define-color profile_color @success_color;
+@define-color profile_text_color @success_color;
 
 /* Use yanklog's green for switches and focus rings too, not the desktop's accent.
    libadwaita 1.6 and later read the variables, older versions the named colours. */
@@ -187,7 +193,7 @@ headerbar windowcontrols button:active {
 }
 
 /* Settings tabs. The global button and headerbar rules above would flatten the
-   view switcher, so the selected tab is drawn here in the accent colour. */
+   view switcher, so the selected tab is drawn here in the profile's colour. */
 viewswitcher button,
 viewswitcher button:hover,
 viewswitcher button:active,
@@ -223,8 +229,8 @@ viewswitcher button:checked,
 viewswitcher button:checked:hover,
 headerbar viewswitcher button:checked,
 headerbar viewswitcher button:checked:hover {
-  background: alpha(@success_color, 0.16);
-  color: @success_color;
+  background: alpha(@profile_color, 0.16);
+  color: @profile_text_color;
   font-weight: 700;
 }
 
@@ -299,8 +305,8 @@ window.quick-picker-window {
 .status-pill {
   padding: 3px 10px;
   border-radius: 999px;
-  color: @success_color;
-  background: alpha(@success_color, 0.14);
+  color: @profile_text_color;
+  background: alpha(@profile_color, 0.14);
   font-size: 12px;
   font-weight: 600;
 }
@@ -491,38 +497,6 @@ button.profile-menu-row:focus {
 button.profile-choice:checked {
   background: alpha(@success_color, 0.16);
   border-color: @success_color;
-}
-
-.profile-color-blue {
-  color: #3584e4;
-}
-
-.profile-color-teal {
-  color: #2190a4;
-}
-
-.profile-color-green {
-  color: #3a944a;
-}
-
-.profile-color-yellow {
-  color: #c88800;
-}
-
-.profile-color-orange {
-  color: #ed5b00;
-}
-
-.profile-color-red {
-  color: #e62d42;
-}
-
-.profile-color-pink {
-  color: #d56199;
-}
-
-.profile-color-purple {
-  color: #b05fd0;
 }
 
 .status-toast {
@@ -3759,7 +3733,9 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
     header_row.add_css_class("picker-header");
     header_row.append(&search_entry);
     header_row.append(&filter_box);
-    if let Some(name) = ProfileList::load().distinct_name() {
+    let profiles = ProfileList::load();
+    show_profile_color(&profiles);
+    if let Some(name) = profiles.distinct_name() {
         let profile_label = gtk::Label::new(Some(name));
         profile_label.set_tooltip_text(Some(tr("Active profile")));
         profile_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
