@@ -34,7 +34,7 @@ const ISSUES_URL: &str = "https://github.com/act1labs/yanklog-linux/issues";
 // to a bottom bar below 110pt per tab, which is 733px at the default text size. Tall
 // enough for the longest tab to show without scrolling, screen permitting.
 const SETTINGS_WINDOW_WIDTH: i32 = 744;
-const SETTINGS_WINDOW_HEIGHT: i32 = 680;
+const SETTINGS_WINDOW_HEIGHT: i32 = 690;
 /// Width of the settings column, so it fills the window with a modest margin.
 const SETTINGS_CONTENT_WIDTH: i32 = 680;
 const QUICK_PICKER_WIDTH: i32 = 620;
@@ -217,6 +217,11 @@ headerbar viewswitcher button:checked:hover {
   background: alpha(@success_color, 0.16);
   color: @success_color;
   font-weight: 700;
+}
+
+/* Keep the Settings tabs clear of the window's top edge. */
+window.preferences headerbar {
+  padding: 8px 6px 2px;
 }
 
 /* Tighter tabs, so longer labels fit in the header without being cut off. */
