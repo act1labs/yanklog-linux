@@ -49,6 +49,15 @@ impl From<Box<dyn std::error::Error>> for YanklogError {
     }
 }
 
+/// An app's own code failed in a way it does not declare.
+impl From<uniffi::UnexpectedUniFFICallbackError> for YanklogError {
+    fn from(value: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Message {
+            message: value.reason,
+        }
+    }
+}
+
 impl From<HistoryProfileError> for YanklogError {
     fn from(value: HistoryProfileError) -> Self {
         Self::Message {
@@ -183,11 +192,27 @@ impl ConfigRecord {
     }
 }
 
+/// Supplies the encryption key of each history profile, so an app can keep one key per
+/// profile in the system's secure storage.
+#[uniffi::export(with_foreign)]
+pub trait DatabaseKeys: Send + Sync {
+    /// The profile's key, created and saved first if it has none yet. The store is locked
+    /// during this call, so do not call back into it.
+    fn key_for_profile(&self, profile_id: String) -> Result<String, YanklogError>;
+}
+
+enum KeySource {
+    /// Each history keeps its key in a file next to it.
+    File,
+    /// Every history uses the same key.
+    Shared(String),
+    PerProfile(Arc<dyn DatabaseKeys>),
+}
+
 #[derive(uniffi::Object)]
 pub struct YanklogStore {
     profile: Profile,
-    /// `None` when each history keeps its key in a file next to it.
-    database_key: Option<String>,
+    keys: KeySource,
     // Lock this before reading the settings: switching profiles replaces both.
     database: Mutex<Database>,
     monitor: ClipboardMonitor,
@@ -197,8 +222,8 @@ pub struct YanklogStore {
 impl YanklogStore {
     /// Opens the active history profile. If only that one fails, opens the default
     /// profile and keeps the reason in `startup_problem`.
-    fn open(profile: Profile, database_key: Option<String>) -> Result<Arc<Self>, YanklogError> {
-        let open = |id: &str| open_history(&profile, id, database_key.as_deref());
+    fn open(profile: Profile, keys: KeySource) -> Result<Arc<Self>, YanklogError> {
+        let open = |id: &str| open_history(&profile, id, &keys);
         let (database, startup_problem) = match HistoryProfiles::load(&profile) {
             Err(error) => (open(DEFAULT_HISTORY_PROFILE_ID)?, Some(error.to_string())),
             Ok(profiles) => match (open(profiles.active_id()), profiles.active_id()) {
@@ -214,7 +239,7 @@ impl YanklogStore {
         let config = HistoryProfiles::load_config(&profile);
         Ok(Arc::new(Self {
             profile,
-            database_key,
+            keys,
             database: Mutex::new(database),
             monitor: ClipboardMonitor::new(config.poll_interval_ms),
             startup_problem,
@@ -248,11 +273,25 @@ impl YanklogStore {
     }
 }
 
-fn open_history(profile: &Profile, id: &str, key: Option<&str>) -> Result<Database, YanklogError> {
+fn open_history(profile: &Profile, id: &str, keys: &KeySource) -> Result<Database, YanklogError> {
     let data_dir = HistoryProfiles::data_dir(profile, id);
-    Ok(match key {
-        Some(key) => Database::open_at_with_key(data_dir, key)?,
-        None => Database::open_at(data_dir)?,
+    Ok(match keys {
+        KeySource::File => Database::open_at(data_dir)?,
+        KeySource::Shared(key) => Database::open_at_with_key(data_dir, key)?,
+        KeySource::PerProfile(keys) => {
+            let key = keys.key_for_profile(id.to_string())?;
+            check_key(&key)?;
+            Database::open_at_with_key(data_dir, &key)?
+        }
+    })
+}
+
+fn check_key(key: &str) -> Result<(), YanklogError> {
+    if Database::is_valid_encryption_key(key) {
+        return Ok(());
+    }
+    Err(YanklogError::Message {
+        message: "The database encryption key is invalid.".to_string(),
     })
 }
 
@@ -260,7 +299,7 @@ fn open_history(profile: &Profile, id: &str, key: Option<&str>) -> Result<Databa
 impl YanklogStore {
     #[uniffi::constructor]
     pub fn new(platform: String, dev: bool) -> Result<Arc<Self>, YanklogError> {
-        Self::open(profile_from_parts(&platform, dev)?, None)
+        Self::open(profile_from_parts(&platform, dev)?, KeySource::File)
     }
 
     #[uniffi::constructor]
@@ -269,12 +308,21 @@ impl YanklogStore {
         dev: bool,
         database_key: String,
     ) -> Result<Arc<Self>, YanklogError> {
-        if !Database::is_valid_encryption_key(&database_key) {
-            return Err(YanklogError::Message {
-                message: "The database encryption key is invalid.".to_string(),
-            });
-        }
-        Self::open(profile_from_parts(&platform, dev)?, Some(database_key))
+        check_key(&database_key)?;
+        let profile = profile_from_parts(&platform, dev)?;
+        Self::open(profile, KeySource::Shared(database_key))
+    }
+
+    /// Opens each history profile with its own key. After deleting a profile, the app
+    /// should delete its key too.
+    #[uniffi::constructor]
+    pub fn new_with_profile_keys(
+        platform: String,
+        dev: bool,
+        keys: Arc<dyn DatabaseKeys>,
+    ) -> Result<Arc<Self>, YanklogError> {
+        let profile = profile_from_parts(&platform, dev)?;
+        Self::open(profile, KeySource::PerProfile(keys))
     }
 
     /// Why the active history profile could not be opened at startup, if the default
@@ -349,7 +397,7 @@ impl YanklogStore {
         if !HistoryProfiles::load(&self.profile)?.contains(&id) {
             return Err(HistoryProfileError::NotFound.into());
         }
-        let next = open_history(&self.profile, &id, self.database_key.as_deref())?;
+        let next = open_history(&self.profile, &id, &self.keys)?;
         HistoryProfiles::set_active(&self.profile, &id)?;
         *database = next;
         Ok(())
@@ -832,6 +880,64 @@ mod tests {
         reopened.delete_history_profile(work.clone()).unwrap();
         assert!(reopened.switch_history_profile(work).is_err());
         assert_eq!(contents(&reopened), ["personal"]);
+    }
+
+    #[derive(Default)]
+    struct TestKeys(Mutex<std::collections::HashMap<String, String>>);
+
+    impl DatabaseKeys for TestKeys {
+        fn key_for_profile(&self, profile_id: String) -> Result<String, YanklogError> {
+            let mut keys = self.0.lock().unwrap();
+            let key = keys
+                .entry(profile_id)
+                .or_insert_with(Database::generate_encryption_key);
+            if key == "locked" {
+                return Err(YanklogError::Message {
+                    message: "Keychain locked".to_string(),
+                });
+            }
+            Ok(key.clone())
+        }
+    }
+
+    #[test]
+    fn each_profile_opens_with_its_own_key() {
+        let home = TestHome::new(Platform::MacOS);
+        let keys = Arc::new(TestKeys::default());
+        let open = || {
+            YanklogStore::new_with_profile_keys("macos".to_string(), false, keys.clone()).unwrap()
+        };
+        let store = open();
+        store.capture_text("personal".to_string()).unwrap();
+        let work = store
+            .create_history_profile("Work".to_string(), None, None)
+            .unwrap();
+        store.switch_history_profile(work.clone()).unwrap();
+        store.capture_text("meeting".to_string()).unwrap();
+        drop(store);
+        assert_eq!(contents(&open()), ["meeting"]);
+
+        let saved = keys.0.lock().unwrap().clone();
+        let work_dir = HistoryProfiles::data_dir(&home.profile, &work);
+        assert_ne!(saved[&work], saved[DEFAULT_HISTORY_PROFILE_ID]);
+        assert!(
+            Database::open_at_with_key(work_dir.clone(), &saved[DEFAULT_HISTORY_PROFILE_ID])
+                .is_err()
+        );
+        assert!(Database::open_at_with_key(work_dir, &saved[&work]).is_ok());
+
+        // Without its key a profile stays closed, and the current one stays in use.
+        let set_key = |key: &str| keys.0.lock().unwrap().insert(work.clone(), key.to_string());
+        set_key("locked");
+        let store = open();
+        assert!(store.startup_problem().unwrap().contains("Keychain locked"));
+        assert_eq!(contents(&store), ["personal"]);
+        set_key("not a key");
+        assert!(store.switch_history_profile(work.clone()).is_err());
+        assert_eq!(contents(&store), ["personal"]);
+        set_key(&saved[&work]);
+        store.switch_history_profile(work.clone()).unwrap();
+        assert_eq!(contents(&store), ["meeting"]);
     }
 
     #[test]
