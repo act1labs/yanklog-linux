@@ -781,7 +781,7 @@ mod tests {
         let _home = TestHome::new(Platform::Windows);
         let store = open("windows");
         let mut config = store.load_config();
-        config.quick_pick_shortcut = "Ctrl+Alt+V".to_string();
+        config.quick_pick_shortcut = "Ctrl+Alt+Y".to_string();
         config.save_images = Some(false);
         config.language = Some("de".to_string());
         store.save_config(config.clone()).unwrap();
@@ -792,7 +792,7 @@ mod tests {
         store.save_config(config).unwrap();
 
         let saved = open("windows").load_config();
-        assert_eq!(saved.quick_pick_shortcut, "Ctrl+Alt+V");
+        assert_eq!(saved.quick_pick_shortcut, "Ctrl+Alt+Y");
         assert_eq!(saved.save_images, Some(false));
         assert_eq!(saved.language.as_deref(), Some("de"));
     }
