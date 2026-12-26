@@ -266,7 +266,12 @@ fn default_language() -> String {
 }
 
 fn default_quick_pick() -> String {
-    "Ctrl+Shift+V".to_string()
+    if cfg!(target_os = "windows") {
+        // A global Ctrl+Shift+V would stop pasting in Windows Terminal.
+        "Ctrl+Alt+V".to_string()
+    } else {
+        "Ctrl+Shift+V".to_string()
+    }
 }
 
 fn default_quick_pick_items() -> usize {
@@ -456,7 +461,14 @@ mod tests {
         let loaded: Config = toml::from_str(&toml).unwrap();
         assert_eq!(loaded.language, "vi");
         assert_eq!(toml::from_str::<Config>("").unwrap().language, "system");
-        assert_eq!(loaded.keybindings.quick_pick, "Ctrl+Shift+V");
+        assert_eq!(
+            loaded.keybindings.quick_pick,
+            if cfg!(windows) {
+                "Ctrl+Alt+V"
+            } else {
+                "Ctrl+Shift+V"
+            }
+        );
         assert_eq!(loaded.poll_interval_ms, 500);
         assert_eq!(loaded.window_width, 500);
         assert_eq!(loaded.window_height, 600);
