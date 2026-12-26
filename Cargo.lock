@@ -100,6 +100,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.2",
  "serde",
+ "serde_repr",
  "zbus",
 ]
 
@@ -3487,6 +3488,7 @@ dependencies = [
  "async-io",
  "chrono",
  "ctrlc",
+ "futures-util",
  "gtk4",
  "keyring",
  "ksni",
