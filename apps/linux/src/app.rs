@@ -1900,9 +1900,7 @@ fn show_update_status_window(app: &adw::Application) {
             }
             Ok(UpdateStatusResult::Disabled) => {
                 if is_flatpak_build() {
-                    // Selectable, so the command it may show can be copied.
-                    status.set_selectable(true);
-                    status.set_text(&flatpak_update::status_text());
+                    flatpak_update::show_status(&update_window, &status, &install_button);
                 } else if is_snap_build() {
                     status.set_text(tr("Updates are managed by Snap."));
                 } else {
