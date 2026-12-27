@@ -1,0 +1,6 @@
+## What's New
+- The Flatpak version now tells you when an update is available, with a notification and a tray menu entry.
+- Install the update from the update window, and yanklog reopens in the new version.
+- yanklog's own clipboard marker no longer appears in the history after a restart.
+
+Flatpak users need to install this version once with their software center or `flatpak update com.yanklog.YankLog`.
