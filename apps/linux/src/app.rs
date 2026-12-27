@@ -1,3 +1,4 @@
+mod flatpak_update;
 mod profiles;
 
 use adw::prelude::*;
@@ -1587,7 +1588,7 @@ fn setup_tray(
     let (sender, receiver) = mpsc::channel();
     let tray = YanklogTray {
         sender,
-        update_available: None,
+        update_label: None,
         pause_state: Arc::clone(&pause_state),
         profiles: Arc::clone(&state.profiles.list),
     };
@@ -1600,14 +1601,22 @@ fn setup_tray(
         return;
     };
     let update_tray_handle = handle.clone();
+    let check_updates =
+        !profile().dev && std::env::var("YANKLOG_DISABLE_UPDATE_CHECK").as_deref() != Ok("1");
+    if is_flatpak_build() && check_updates {
+        let update_tray_handle = handle.clone();
+        flatpak_update::watch(app, move |update| {
+            let _ = update_tray_handle.update(|tray| {
+                tray.update_label = update.map(|update| update.title().to_string());
+            });
+        });
+    }
     thread::spawn(move || {
-        let profile = profile();
-        if is_sandboxed_build()
-            || profile.dev
-            || std::env::var("YANKLOG_DISABLE_UPDATE_CHECK").as_deref() == Ok("1")
-        {
+        if is_sandboxed_build() || !check_updates {
             return;
         }
+
+        let profile = profile();
 
         if let Ok(Some(version)) = check_for_update(&profile, APP_VERSION) {
             let skipped = Config::load(&profile)
@@ -1617,7 +1626,10 @@ fn setup_tray(
                 return;
             }
             let _ = update_tray_handle.update(|tray| {
-                tray.update_available = Some(version);
+                tray.update_label = Some(trf(
+                    "Update available: yanklog {version}",
+                    &[("version", &version)],
+                ));
             });
         }
     });
@@ -1887,13 +1899,13 @@ fn show_update_status_window(app: &adw::Application) {
                 glib::ControlFlow::Break
             }
             Ok(UpdateStatusResult::Disabled) => {
-                status.set_text(if is_flatpak_build() {
-                    tr("Updates are managed by Flatpak.")
+                if is_flatpak_build() {
+                    flatpak_update::show_status(&update_window, &status, &install_button);
                 } else if is_snap_build() {
-                    tr("Updates are managed by Snap.")
+                    status.set_text(tr("Updates are managed by Snap."));
                 } else {
-                    tr("Updates are disabled for yanklog dev builds.")
-                });
+                    status.set_text(tr("Updates are disabled for yanklog dev builds."));
+                }
                 glib::ControlFlow::Break
             }
             Ok(UpdateStatusResult::Failed(err)) => {
@@ -2064,7 +2076,8 @@ enum TrayCommand {
 #[derive(Debug)]
 struct YanklogTray {
     sender: mpsc::Sender<TrayCommand>,
-    update_available: Option<String>,
+    /// The menu entry for an update, if there is one.
+    update_label: Option<String>,
     pause_state: Arc<PauseState>,
     profiles: Arc<Mutex<ProfileList>>,
 }
@@ -2200,13 +2213,10 @@ impl ksni::Tray for YanklogTray {
             );
         }
 
-        if let Some(version) = &self.update_available {
+        if let Some(label) = &self.update_label {
             items.push(
                 StandardItem {
-                    label: trf(
-                        "Update available: yanklog {version}",
-                        &[("version", &version)],
-                    ),
+                    label: label.clone(),
                     activate: Box::new(|tray: &mut Self| {
                         let _ = tray.sender.send(TrayCommand::CheckUpdate);
                     }),

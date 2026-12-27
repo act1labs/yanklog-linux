@@ -21,8 +21,9 @@ yanklog-core = { path = "../../crates/yanklog-core" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 adw = { package = "libadwaita", version = "0.9" }
-ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "background"] }
+ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "background", "flatpak"] }
 async-io = "2.6"
+futures-util = { version = "0.3.32", default-features = false }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_6"] }
 ctrlc = "3.5"
 keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "vendored"] }

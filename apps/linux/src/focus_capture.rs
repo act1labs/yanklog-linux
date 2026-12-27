@@ -29,6 +29,22 @@ pub struct Hooks {
     pub accept: Box<dyn Fn(ClipboardContent, bool, bool)>,
 }
 
+/// Marks the clipboard as holding nothing the user copied.
+fn sentinel(process: u32, stamp: u128) -> String {
+    format!("\u{200b}yanklog-{process}-{stamp}\u{200b}")
+}
+
+/// Also matches one from an earlier run, which the desktop can keep on the clipboard after
+/// yanklog quits.
+fn is_sentinel(text: &str) -> bool {
+    text.strip_prefix("\u{200b}yanklog-")
+        .and_then(|rest| rest.strip_suffix('\u{200b}'))
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(process, stamp)| {
+            process.parse::<u32>().is_ok() && stamp.parse::<u128>().is_ok()
+        })
+}
+
 struct Monitor {
     app: adw::Application,
     clipboard: gtk::gdk::Clipboard,
@@ -58,7 +74,7 @@ pub fn start(app: &adw::Application, poll_interval: Duration, hooks: Hooks) {
     let monitor = Rc::new(Monitor {
         app: app.clone(),
         clipboard: display.clipboard(),
-        sentinel: format!("\u{200b}yanklog-{}-{stamp}\u{200b}", std::process::id()),
+        sentinel: sentinel(std::process::id(), stamp),
         hooks,
         last_formats: RefCell::new(String::new()),
         owned: Cell::new(false),
@@ -364,7 +380,7 @@ impl Monitor {
                 .clipboard
                 .formats()
                 .contain_mime_type(PASSWORD_MANAGER_HINT)
-            || matches!(&content, ClipboardContent::Text(text) if text == &self.sentinel)
+            || matches!(&content, ClipboardContent::Text(text) if is_sentinel(text))
         {
             return;
         }
@@ -379,5 +395,18 @@ impl Monitor {
         self.captured_offer.set(!read_ok);
         self.owned.set(self.clipboard.is_local());
         self.capturing.set(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_sentinel, sentinel};
+
+    #[test]
+    fn a_sentinel_from_any_run_is_recognized() {
+        assert!(is_sentinel(&sentinel(2, 1_798_368_470_268_994_094)));
+        assert!(!is_sentinel("yanklog-2-1798368470268994094"));
+        assert!(!is_sentinel("\u{200b}yanklog-notes-1\u{200b}"));
+        assert!(!is_sentinel(""));
     }
 }

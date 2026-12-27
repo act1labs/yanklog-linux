@@ -4,7 +4,7 @@
 from pathlib import Path
 import re
 
-SOURCES = ("app.rs", "app/profiles.rs", "focus_capture.rs")
+SOURCES = ("app.rs", "app/flatpak_update.rs", "app/profiles.rs", "focus_capture.rs")
 UI_CALLS = {
     "title", "set_title", "set_subtitle", "set_label", "set_description",
     "set_text", "set_tooltip_text", "tooltip_text", "placeholder_text",

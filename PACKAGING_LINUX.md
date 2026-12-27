@@ -181,7 +181,12 @@ The app builds without network access, uses generated Cargo source metadata, and
 has no broad host filesystem access. On Wayland it reads the clipboard through GTK
 and needs no X11; `--socket=fallback-x11` grants X11 only in X11 sessions. Flatpak
 updates are managed by the user's software center or `flatpak update`; the
-direct-download `--update` flow is disabled in the sandbox.
+direct-download `--update` flow is disabled in the sandbox. The app asks Flatpak's
+portal to watch for updates, which needs no extra permission, and shows a notification
+and a tray menu entry when one is available or waiting for a restart. The update window
+can install it through the same portal. Flatpak asks the user for permission the first
+time, remembers the answer, and refuses versions that need new permissions; the window
+then shows the `flatpak update` command.
 
 The upstream manifest intentionally builds from the current checkout so CI can
 test untagged commits. The Flathub manifest builds from a released tag and that
