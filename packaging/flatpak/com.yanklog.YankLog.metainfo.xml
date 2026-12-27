@@ -78,6 +78,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="2.8.0" date="2026-12-27">
+      <description>
+        <p>yanklog now tells you about updates when installed from Flathub, and can install them.</p>
+        <ul>
+          <li>A notification and the tray menu show when a new version is available.</li>
+          <li>Install it from the update window, and yanklog reopens in the new version.</li>
+          <li>yanklog's own clipboard marker no longer appears in the history after a restart.</li>
+        </ul>
+      </description>
+    </release>
     <release version="2.7.0" date="2026-12-25">
       <description>
         <p>Profiles keep separate clipboard histories, for example for work and home.</p>
