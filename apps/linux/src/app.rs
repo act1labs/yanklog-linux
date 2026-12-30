@@ -277,6 +277,7 @@ entry:focus,
 
 window.quick-picker-window {
   background: transparent;
+  border-radius: 14px;
 }
 
 .quick-picker-root {
@@ -3430,8 +3431,12 @@ fn show_quick_picker_window(app: &adw::Application, shared: Option<PickerShared>
         .title(tr("Quick Pick"))
         .default_width(QUICK_PICKER_WIDTH)
         .default_height(QUICK_PICKER_HEIGHT)
-        .decorated(false)
         .build();
+    // An invisible title bar hides the window controls but keeps GTK's window shadow,
+    // which an undecorated window would not get.
+    let no_titlebar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    no_titlebar.set_visible(false);
+    window.set_titlebar(Some(&no_titlebar));
     window.add_css_class("quick-picker-window");
     window.set_resizable(false);
     window.set_size_request(QUICK_PICKER_WIDTH, QUICK_PICKER_HEIGHT);

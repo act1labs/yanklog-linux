@@ -206,8 +206,22 @@ tag's exact commit instead. `packaging/flathub/` keeps a reference copy of it.
    [`packaging/flatpak/README.md`](packaging/flatpak/README.md#regenerate-cargo-sources)),
    copy it to `packaging/flathub/`, and push it onto the checker's branch.
    Otherwise the test build fails on a missing crate.
+   If the build commands in `packaging/flathub/com.yanklog.YankLog.yml` changed, copy
+   them onto the branch too: the checker only updates `tag` and `commit`.
 5. Merge the pull request once the test build passes. Flathub publishes the update
    within a few hours.
+
+### Flathub Listing Quality
+
+Flathub reviews the listing by hand against its
+[quality guidelines](https://docs.flathub.org/docs/for-app-authors/metainfo-guidelines/quality-guidelines).
+Some files in `packaging/flatpak/` differ from the rest of the project because of them:
+
+- The name is "Yanklog" in the metainfo and desktop files, because all-lowercase names
+  are not accepted. The app itself still shows "yanklog".
+- `com.yanklog.YankLog.svg` fills Flathub's icon grid. `assets/logo.svg` does not.
+- Screenshots show one window on a default GNOME desktop with the shadow GNOME draws,
+  no larger than 1000x700 without the shadow, and are not edited afterwards.
 
 ### Self-Hosted Repository
 

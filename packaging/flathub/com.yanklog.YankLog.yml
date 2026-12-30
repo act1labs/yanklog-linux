@@ -27,7 +27,7 @@ modules:
       - cargo build --release --offline --locked -p yanklog-linux-native --features flatpak --bin yanklog
       - install -Dm755 target/release/yanklog /app/bin/yanklog
       - install -Dm644 packaging/flatpak/com.yanklog.YankLog.desktop /app/share/applications/com.yanklog.YankLog.desktop
-      - install -Dm644 assets/logo.svg /app/share/icons/hicolor/scalable/apps/com.yanklog.YankLog.svg
+      - install -Dm644 packaging/flatpak/com.yanklog.YankLog.svg /app/share/icons/hicolor/scalable/apps/com.yanklog.YankLog.svg
       - install -Dm644 packaging/flatpak/com.yanklog.YankLog.metainfo.xml /app/share/metainfo/com.yanklog.YankLog.metainfo.xml
       - install -Dm644 LICENSES/MIT.txt /app/share/licenses/com.yanklog.YankLog/MIT.txt
     sources:
