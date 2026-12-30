@@ -118,6 +118,8 @@ jobs:
           bundle: yanklog-${{ matrix.arch }}.flatpak
           manifest-path: packaging/flatpak/com.yanklog.YankLog.yml
           cache-key: flatpak-builder-${{ matrix.arch }}-${{ github.sha }}
+          # Only master saves its cache. Pull requests and tags reuse it.
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
           arch: ${{ matrix.arch }}
       - uses: actions/upload-artifact@v6
         with:

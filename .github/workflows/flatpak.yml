@@ -28,6 +28,8 @@ jobs:
           bundle: yanklog-${{ matrix.arch }}.flatpak
           manifest-path: packaging/flatpak/com.yanklog.YankLog.yml
           cache-key: flatpak-builder-${{ matrix.arch }}-${{ github.sha }}
+          # Pull requests reuse the caches of master. Each one takes about 500 MB.
+          save-cache: false
           arch: ${{ matrix.arch }}
       - uses: actions/upload-artifact@v6
         with:
