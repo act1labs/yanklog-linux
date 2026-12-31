@@ -1,0 +1,3 @@
+## What's New
+- The Quick Pick window now has a shadow, so it stands out from the windows behind it.
+- The Flatpak version has a new app icon, and its name is now written "Yanklog" in the app menu and on Flathub.

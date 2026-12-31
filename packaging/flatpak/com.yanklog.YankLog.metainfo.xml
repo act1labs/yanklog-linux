@@ -78,6 +78,15 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="2.8.1" date="2026-12-31">
+      <description>
+        <p>A new app icon, and a clearer Quick Pick window.</p>
+        <ul>
+          <li>The app icon is larger and easier to see on light and dark backgrounds.</li>
+          <li>Quick Pick now has a window shadow, so it stands out from the windows behind it.</li>
+        </ul>
+      </description>
+    </release>
     <release version="2.8.0" date="2026-12-27">
       <description>
         <p>yanklog now tells you about updates when installed from Flathub, and can install them.</p>
