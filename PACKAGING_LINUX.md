@@ -215,11 +215,12 @@ tag's exact commit instead. `packaging/flathub/` keeps a reference copy of it.
 
 Flathub reviews the listing by hand against its
 [quality guidelines](https://docs.flathub.org/docs/for-app-authors/metainfo-guidelines/quality-guidelines).
-Some files in `packaging/flatpak/` differ from the rest of the project because of them:
+The files in `packaging/flatpak/` follow them:
 
 - The name is "Yanklog" in the metainfo and desktop files, because all-lowercase names
   are not accepted. The app itself still shows "yanklog".
-- `com.yanklog.YankLog.svg` fills Flathub's icon grid. `assets/logo.svg` does not.
+- `com.yanklog.YankLog.svg` fills Flathub's icon grid. `assets/logo.svg`, for the AppImage and
+  the snap, is the same drawing, so change both together.
 - Screenshots show one window on a default GNOME desktop with the shadow GNOME draws,
   no larger than 1000x700 without the shadow, and are not edited afterwards.
 
